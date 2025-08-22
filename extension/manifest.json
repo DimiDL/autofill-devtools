@@ -10,7 +10,8 @@
     "mozillaAddons",
     "scripting",
     "tabs",
-    "webNavigation"
+    "webNavigation",
+    "clipboardRead"
   ],
 
   "browser_specific_settings": {

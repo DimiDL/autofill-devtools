@@ -160,7 +160,9 @@ body,
   border-inline-start: 1px solid var(--theme-splitter-color);
 }
 
-[data-mode="normal"] #col-fillValue { display: none; }
+[data-mode="normal"] #col-fillValue,
+[data-mode="normal"] #col-requirement,
+[data-mode="normal"] #col-fillSource { display: none; }
 
 [data-mode="ai"] #col-frame,
 [data-mode="ai"] #col-identifier,

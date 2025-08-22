@@ -158,6 +158,7 @@ class AutofillInspector {
 
   #buttonClickHandlers = [
     ["autofill-inspect-start-button", () => this.inspect()],
+    ["autofill-generate-fill-button", () => this.generateFill()],
     ["autofill-inspect-element-button", () => this.onInspectElement()],
     ["autofill-screenshot-button", () => this.onScreenshot()],
     ["autofill-download-button", () => this.onDownloadPage()],
@@ -173,6 +174,7 @@ class AutofillInspector {
     ["autofill-add-address-button", () => this.onAddOrRemoveTestRecord()],
     ["autofill-add-credit-card-button", () => this.onAddOrRemoveTestRecord()],
     ["autofill-ai-mode-upload-button", () => this.onAIModeUploadFile(event)],
+    ["autofill-ai-mode-clipboard-checkbox", () => this.onAIModeClipboard()],
   ];
 
   #menuItemClickHandlers = [
@@ -199,7 +201,9 @@ class AutofillInspector {
     { id: "col-isVisible", text: "Visible" },
     { id: "col-part", text: "Part" },
     { id: "col-confidence", text: "Confidence" },
+    { id: "col-requirement", text: "Requirement" },
     { id: "col-fillValue", text: "Fill Value" },
+    { id: "col-fillSource", text: "Inferred Source" },
   ];
 
   constructor() {
@@ -305,10 +309,43 @@ class AutofillInspector {
       this.#updateFieldDetailByInspectId.clear();
       this.#originFieldNameByInspectId.clear();
     }
+
+    const aimode = document.getElementById("autofill-enable-ai-mode-button").checked;
+
     sendMessage("inspect", {
       changes: Array.from(this.#updateFieldDetailByInspectId.values()),
-      aimode: document.getElementById("autofill-enable-ai-mode-button").checked,
+      aimode,
     });
+  }
+
+  async generateFill() {
+    const files = [];
+    this.#filelist.filter(file => file.checkbox.checked).forEach((file) => {
+      files.push({filetype: file.type, content: file.result});
+    });
+
+    let clipboardText;
+    if (document.getElementById("autofill-ai-mode-clipboard-checkbox").checked) {
+      clipboardText = await navigator.clipboard.readText();
+      console.log("Clipboard content:", clipboardText);
+    }
+
+    // Dimi
+    let tabData;
+    for (const tab of this.#tablist) {
+      if (tab.checkbox.checked) {
+        tabData = {
+          title: tab.title,
+          url: tab.url,
+          innerText: tab.innerText,
+        }
+        break;
+      }
+    }
+
+    // form history
+    
+    sendMessage("generate-fill", { files, clipboardText, tabData });
   }
 
   /**
@@ -487,12 +524,14 @@ class AutofillInspector {
     const title = document.createElement("span");
     title.classList.add("item-title");
     title.textContent = obj.title;
+    title.title = obj.innerText || ''
 
     // Create URL element
     const url = document.createElement("a");
     url.classList.add("item-url");
     url.href = obj.url;
-    url.textContent = obj.url;
+    url.title = obj.title;
+    url.textContent = `(${obj.url})`;
     url.target = "_blank"; // Open link in a new tab
 
     // Append checkbox, title, and URL to list item
@@ -507,9 +546,13 @@ class AutofillInspector {
 
     // Append list item to list container
     listContainer.appendChild(listItem);
+    return checkbox;
   }
   
-  #addFileToList(file) {
+  #filelist = [];
+  #tablist = [];
+
+  #addFileToList(file, result) {
     const listContainer = document.getElementById("file-list-container");
 
     // Create a list item
@@ -537,18 +580,26 @@ class AutofillInspector {
 
     // Append list item to file list container
     listContainer.appendChild(listItem);
+
+    return checkbox;
   }
 
   onAIModeQueryTabs() {
+    const listContainer = document.getElementById("tab-list-container");
+    listContainer.innerText = ""; // Clear the list before querying
     sendMessage("queryTabs");
   }
 
   #onAIModeOpenTabResult(resuts) {
+    this.#tablist = [];
     resuts.forEach((tab) => {
-      this.#addItemToList({
+      const data = {
         title: tab.title,
         url: tab.url,
-      });
+        innerText: tab.innerText,
+      };
+      const checkbox = this.#addItemToList(data);
+      this.#tablist.push({...data, checkbox});
     });
   }
 
@@ -574,11 +625,51 @@ class AutofillInspector {
     };
 
     // When file reading is completed
-    reader.onloadend = () => {
-      this.#updateProgress("Reading file complete");
+    reader.onloadend = async (e) => {
+      if (!file) {
+        return;
+      }
+      if (file.type === 'application/pdf') {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = "./libs/pdf.worker.mjs";
 
-      // Add the file to the list with checkbox and file name
-      this.#addFileToList(file);
+        const arrayBuffer = e.target.result;
+        const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+
+        let textContent = '';
+        loadingTask.promise.then((pdf) => {
+          const totalPages = pdf.numPages;
+
+          let pagePromises = [];
+          for (let i = 1; i <= totalPages; i++) {
+            pagePromises.push(pdf.getPage(i).then(page => {
+              return page.getTextContent().then(text => {
+                text.items.forEach(item => {
+                  textContent += item.str + ' ';
+                });
+              });
+            }));
+          }
+
+          Promise.all(pagePromises).then(() => {
+            console.log('Text extracted:', textContent);
+
+            // Add the file to the list with checkbox and file name
+            const checkbox = this.#addFileToList(file, textContent);
+
+            this.#filelist.push({
+              checkbox,
+              textContent
+            });
+
+            this.#updateProgress("File loaded successfully: " + file.name);
+          });
+        }, function(error) {
+          this.#updateProgress("Error loading PDF: " + error.message);
+        });
+      } else {
+        sendMessage("ai-upload-file", { png: e.target.result });
+        this.#updateProgress("Unsupported file type. Only PDF files are supported.");
+      }
     };
 
     // Handle file reading errors
@@ -587,9 +678,18 @@ class AutofillInspector {
     };
 
     // Read the file as Data URL (for images or other files)
-    reader.readAsDataURL(file); // You can also use other read methods like readAsText, etc.
+    //reader.readAsArrayBuffer(file);
+    reader.readAsDataURL(file);
   }
 
+  async onAIModeClipboard() {
+    const element = document.getElementById("autofill-ai-mode-clipboard-checkbox");
+    if (element.checked) {
+      const text = await navigator.clipboard.readText();
+      document.getElementById("autofill-ai-mode-clipboard-label").textContent =
+        `Clipboard Text:${text}`;
+    }
+  }
   /**
    * Private Functions
    */
@@ -801,7 +901,7 @@ class AutofillInspector {
         // Set Style.
         if (column.id == "col-section") {
           if (fieldDetail.formType) {
-            td.appendChild(document.createTextNode(fieldDetail.formType));
+            td.appendChild(document.createTextNode(`${fieldDetail.formType}(${fieldDetail.formDescription})`));
           } else {
             fieldDetail.fieldName.startsWith("cc-")
               ? td.classList.add("field-credit-card-icon")

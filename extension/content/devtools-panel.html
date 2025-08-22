@@ -5,7 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src chrome:; object-src 'none'" />
     <link rel="stylesheet" type="text/css" href="style/autofill.css">
-    <script src="autofill-inspector.js"></script>
+    <script src="libs/pdf.mjs" type="module"></script>
+    <script type="module" src="autofill-inspector.js"></script>
     <script src="libs/html2canvas.min.js"></script>
     <script type="module" src="menu-button.mjs"></script>
   </head>
@@ -13,6 +14,7 @@
     <div class="autofill-panel">
       <div id="field" class="devtools-toolbar" role="toolbar">
         <button id="autofill-inspect-start-button">Inspect</button>
+        <button id="autofill-generate-fill-button">Fill</button>
         <span class="devtools-separator"></span>
         <label class="devtools-checkbox-label devtools-cache-checkbox">
           <input id="autofill-enable-ai-mode-button" type="checkbox" class="devtools-checkbox" checked/>
@@ -65,6 +67,9 @@
           <button id="autofill-ai-mode-open-tab-button">Query Opened Tab</button>
           <div id="tab-list-container"></div>
           <h3>Form Hisotry</h3>
+          <h3>Clipboard</h3>
+          <input type="checkbox" id="autofill-ai-mode-clipboard-checkbox"/>
+          <label for="autofill-ai-mode-clipboard-checkbox" id="autofill-ai-mode-clipboard-label">Clipboard Text:</label>
         </div>
         <div id="splitter" class="splitter"></div>
       </div>

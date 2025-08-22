@@ -25,6 +25,9 @@ preview.id = 'autocomplete-preview';
 document.body.appendChild(preview);
 
 document.addEventListener('focus', async (event) => {
+  if (!mlAutofillSuggestions) {
+    return;
+  }
   const inputElement = event.target;
 
   if (inputElement.tagName === 'INPUT' && ['text', 'email'].includes(inputElement.type)) {
@@ -148,10 +151,12 @@ async function showAutocompletePopup(inputElement) {
   popup.style.display = 'block';
 }
 
+document.addEventListener('submit', (e) => {
+  const form = e.target;
+}
+
 browser.runtime.onMessage.addListener((request, sender) => {
-  console.log("[Dimi]Received ai-autofill-fields message " + request.msg + "\n");
   if (request.msg === "ai-autofill-fields") {
-    dump("[Dimi]Received ai-autofill-fields message " + JSON.stringify(request.data) + "\n");
     mlAutofillSuggestions = request.data;
   }
 });
