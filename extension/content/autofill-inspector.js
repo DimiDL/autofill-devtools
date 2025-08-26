@@ -6,6 +6,34 @@
 
 /* global html2canvas */
 
+//import './libs/tesseract/tesseract.min.js';
+
+//async function assertReachable(url) {
+  //try {
+    //const r = await fetch(url);
+    //console.log('[CHECK]', r.status, url);
+    //if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  //} catch (e) {
+    //console.error('[CHECK FAIL]', url, e);
+    //throw e;
+  //}
+//}
+
+//(async () => {
+  //const base = browser.runtime.getURL('libs/tesseract/');
+  //await assertReachable(`${base}worker.min.js`);
+  //await assertReachable(`${base}tesseract-core.wasm.js`);
+  //await assertReachable(`${base}tesseract-core.wasm`);
+  //await assertReachable(`${base}lang/eng.traineddata`);
+  //const worker = await Tesseract.createWorker("eng", 1, {
+    //workerPath: `${base}worker.min.js`,
+    //corePath:   `${base}tesseract-core.wasm.js`,
+    ////langPath:   `${base}lang/`,
+    //workerBlobURL: false,
+  //});
+//})();
+
+
 const CREDIT_CARD_TYPES = [
   "cc-name",
   "cc-given-name",
@@ -321,7 +349,7 @@ class AutofillInspector {
   async generateFill() {
     const files = [];
     this.#filelist.filter(file => file.checkbox.checked).forEach((file) => {
-      files.push({filetype: file.type, content: file.result});
+      files.push({type: file.type, text: file.result});
     });
 
     let clipboardText;
@@ -666,9 +694,6 @@ class AutofillInspector {
         }, function(error) {
           this.#updateProgress("Error loading PDF: " + error.message);
         });
-      } else {
-        sendMessage("ai-upload-file", { png: e.target.result });
-        this.#updateProgress("Unsupported file type. Only PDF files are supported.");
       }
     };
 
@@ -678,8 +703,8 @@ class AutofillInspector {
     };
 
     // Read the file as Data URL (for images or other files)
-    //reader.readAsArrayBuffer(file);
-    reader.readAsDataURL(file);
+    reader.readAsArrayBuffer(file);
+    //reader.readAsDataURL(file);
   }
 
   async onAIModeClipboard() {
