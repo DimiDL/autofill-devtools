@@ -4,6 +4,7 @@
 
 "use strict";
 
+const gGuidToFillResult = {};
 /**
  * Open a native file picker and resolve with an array of File objects.
  * Must be called from a user gesture (e.g., click) to work in all browsers.
@@ -20,11 +21,9 @@ function pickFiles({ accept = '', multiple = true } = {}) {
 
     // Clean up and resolve
     const done = () => {
-      console.log("[Dimi]done?\n");
       const files = input.files ? Array.from(input.files) : [];
       input.remove();
       resolve(files);
-      console.log("[Dimi]done!\n");
     };
 
     // If user cancels, "change" still fires with empty list in most browsers
@@ -64,8 +63,13 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
   overlapPx = 8,
   maxHeight = 280,
   zIndex = 2147483647,
-  flipWhenOverflow = true
+  flipWhenOverflow = true,
+  anchorOffsetX = 8,   // horizontal offset (px) to the right; use 0 to disable
+  anchorOffsetY = 0,   // extra vertical offset (px)
 } = {}) {
+  let _anchor = anchorEl;
+  let _text = "";
+
   // Hosts (two independent floating panels, each with its own Shadow DOM)
   const hostL = document.createElement('div');
   const hostR = document.createElement('div');
@@ -205,7 +209,20 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
   // Normalize incoming items to carry per-entry state + analysis payload
   const state = { open:false, groups: (groups || []).map(g => ({
     ...g,
-    items: (g.items||[]).map(it => ({ ...it, state: it.state || 'locked', analysis: it.analysis || null }))
+    items: (g.items||[]).map(it => {
+      let s;
+      if (gLastFilledGuid && gLastFilledGuid == it.guid) {
+        s = 'applied';
+      } else if (gGuidToFillResult[it.guid]) {
+        s = 'unlocked';
+      } else {
+        s = 'locked';
+      }
+      return ({
+        ...it,
+        state: s,
+      });
+    })
   })), catIndex:0, itemIndex:0, side:'right' };
 
   // --- Icon SVGs (Heroicons-like, stroke=currentColor) ---
@@ -247,26 +264,42 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
     if (st === 'locked')        { iconEl.innerHTML = svgCloudArrowUp(); return; }  // not uploaded
     if (st === 'loading')       { iconEl.innerHTML = svgArrowPath();    return; }  // processing (spins via CSS)
     if (st === 'unlocked' ||
-        st === 'applied')       { iconEl.innerHTML = svgCheckCircle();  return; }  // ready/applied
+        st === 'applied')       {
+      iconEl.innerHTML = svgCheckCircle();
+      return;
+    }  // ready/applied
     if (st === 'error')         { iconEl.innerHTML = svgAlertCircle();  return; }  // failed
     iconEl.innerHTML = svgCloudArrowUp();
   }
 
   // --- Positioning: left anchored to input; right aligned to active left item (with overlap) ---
   function positionLeft() {
-    const r = anchorEl.getBoundingClientRect();
+    const r = _anchor.getBoundingClientRect();
     const vw = document.documentElement.clientWidth;
     const vh = document.documentElement.clientHeight;
+
+    // Apply horizontal offset; auto flip for RTL inputs
+    const dir = (getComputedStyle(_anchor).direction || 'ltr').toLowerCase();
+    const dx  = dir === 'rtl' ? -anchorOffsetX : anchorOffsetX;
+
+    // Reserve space for the right panel (same as before)
     const reservedRight = widthRight + gap - overlapPx;
-    let left = r.left;
+
+    // Horizontal: clamp into viewport with offset applied
+    let left;
     if (state.side === 'right') {
-      left = Math.min(Math.max(8, r.left), vw - (widthLeft + reservedRight) - 8);
+      left = r.left + dx;
+      left = Math.min(Math.max(8, left), vw - (widthLeft + reservedRight) - 8);
     } else {
-      left = Math.min(Math.max(8 + reservedRight, r.left), vw - widthLeft - 8);
+      left = r.left + dx;
+      left = Math.min(Math.max(8 + reservedRight, left), vw - widthLeft - 8);
     }
+
+    // Vertical: drop below the input with extra Y offset; flip above if needed
     const ph = panelL.getBoundingClientRect().height || maxHeight;
-    let top  = r.bottom + 6;
-    if (top + ph > vh - 8) top = Math.max(8, r.top - ph - 6);
+    let top  = r.bottom + 6 + anchorOffsetY;
+    if (top + ph > vh - 8) top = Math.max(8, r.top - ph - 6 - anchorOffsetY);
+
     hostL.style.left = `${Math.round(left)}px`;
     hostL.style.top  = `${Math.round(top)}px`;
   }
@@ -307,10 +340,23 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
 
   // Left column (categories)
   function renderCats() {
+    const hasAnalyzed = _anchor.hasAttribute('data-moz-autofill-inspect-id');
+
     catList.innerHTML = '';
     state.groups.forEach((g, idx) => {
       if (g.items?.length === 0 && g.type !== 'action') {
         return; // skip empty categories
+      }
+
+      // Has already analyzed, don't need to offer this option
+      if (g.subtype == 'analyze-form' || g.subtype == 'analyze-page') {
+        if (hasAnalyzed) {
+          return;
+        }
+      } else if (!hasAnalyzed) {
+        return;
+      } else if (g.subtype == 'clear-autofill' && !gLastFilledGuid) {
+        return;
       }
 
       const li = document.createElement('li');
@@ -326,12 +372,32 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
 
       if (g.subtype == 'clear-autofill') {
         li.addEventListener('click', async () => {
-          displayPreview(gFocusedElement, gFormToLastAutofill[gFocusedElement.form], { preview: false, clear: true});
-          gFormToLastAutofill[gFocusedElement.form] = null;
+          // Dimi: temporarily disable preview clearing on clear-autofill
+          displayPreview(gFocusedElement, gGuidToFillResult[gLastFilledGuid], { preview: false, clear: true});
+          gLastFilledGuid = null;
+          g.items.forEach(it => {
+            if (it.state == 'applied') {
+              it.state = 'unlocked';
+            }
+          });
         });
       } else if (g.subtype == 'analyze-form') {
         li.addEventListener('click', async () => {
-          console.log("analyze form\n");
+          // This is used for cases where the input doesn't have an associated form
+          document.querySelectorAll("input, select, textarea, div[contenteditable=\"true\"]").forEach((element) => {
+            const INSPECT_ATTRIBUTE = "data-moz-autofill-inspect-id";
+            let uuid = element.getAttribute(INSPECT_ATTRIBUTE);
+            if (!uuid) {
+              uuid = crypto.randomUUID();
+              element.setAttribute(INSPECT_ATTRIBUTE, uuid);
+            }
+          });
+          const form = gFocusedElement.form ?? gFocusedElement.ownerDocument?.documentElement;
+          const markup = getMarkup(form, false);
+          browser.runtime.sendMessage({ msg: 'inspect', aimode: true, markup });
+        });
+      } else if (g.subtype == 'analyze-page') {
+        li.addEventListener('click', async () => {
           browser.runtime.sendMessage({ msg: 'inspect', aimode: true });
         });
       }
@@ -360,12 +426,100 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
   function renderItems() {
     itemList.innerHTML = '';
     const g = state.groups[state.catIndex] || { items: [] };
-    if (!g.items || !g.items.length) {
-      //const div = document.createElement('div');
-      //div.className = 'empty';
-      //div.textContent = 'No items';
-      //itemList.appendChild(div);
+    if (g.subtype === "text") {
+      ignoreBlur = true;
+      itemList.parentElement.hidden = false;
+      const wrapper = document.createElement('div');
+      wrapper.style.padding = '12px';
+      wrapper.style.display = 'flex';
+      wrapper.style.flexDirection = 'column';
+      wrapper.style.gap = '8px';
+
+      const textarea = document.createElement('textarea');
+      Object.assign(textarea.style, {
+        width: '100%',
+        height: '100px',
+        font: '13px/1.4 system-ui, -apple-system, Segoe UI, Roboto, "PingFang TC", Arial, sans-serif',
+        border: '1px solid #ccc',
+        borderRadius: '6px',
+        padding: '8px',
+        resize: 'vertical',
+        transition: 'box-shadow 0.2s ease',
+      });
+      textarea.placeholder = g.placeholder || 'Enter text here...';
+      textarea.value = _text || '';
+
+      textarea.addEventListener('input', () => {
+        _text = textarea.value;
+      });
+
+      let _hoverHandlersAttached = false;
+
+      function attachHoverHandlersOnce() {
+        if (_hoverHandlersAttached || !gGuidToFillResult?.["userinput"]) {
+          return
+        }
+        _hoverHandlersAttached = true;
+
+        textarea.addEventListener('mouseenter', () => {
+          textarea.style.boxShadow = '0 0 0 2px rgba(29,78,216,.3)';
+          try {
+            displayPreview(gFocusedElement, gGuidToFillResult["userinput"], { preview: true, clear: false });
+          } catch (err) {
+            console.warn('preview failed:', err);
+          }
+        });
+
+        textarea.addEventListener('mouseleave', () => {
+          textarea.style.boxShadow = 'none';
+          try {
+            displayPreview(gFocusedElement, gGuidToFillResult["userinput"], { preview: true, clear: true });
+          } catch (err) {
+            console.warn('clear preview failed:', err);
+          }
+        });
+      }
+
+      const btn = document.createElement('button');
+      btn.textContent = 'Apply';
+      Object.assign(btn.style, {
+        alignSelf: 'flex-end',
+        padding: '6px 14px',
+        fontSize: '13px',
+        border: '1px solid #1d4ed8',
+        borderRadius: '6px',
+        background: '#1d4ed8',
+        color: '#fff',
+        cursor: 'pointer',
+      });
+
+      attachHoverHandlersOnce();
+      btn.addEventListener('click', async () => {
+        const val = textarea.value.trim();
+        if (!val) return;
+        try {
+          const item = { payload: { type: 'user-input', text: val } };
+          const res = await browser.runtime.sendMessage({ msg: 'ai-analyze-item', item });
+          gGuidToFillResult["userinput"] = res || {};
+          attachHoverHandlersOnce();
+        } catch (err) {
+          console.error('onTextApply failed:', err);
+        }
+      });
+
+      wrapper.appendChild(textarea);
+      wrapper.appendChild(btn);
+      itemList.appendChild(wrapper);
       return;
+    } else {
+      ignoreBlur = false;
+    }
+
+    if (!g.items || !g.items.length) {
+      itemList.parentElement.hidden = true;
+      return;
+    } else {
+      itemList.parentElement.hidden = false;
     }
 
     g.items.forEach((it, idx) => {
@@ -401,14 +555,13 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
       li.addEventListener('mouseenter', (e) => {
         state.itemIndex = idx; highlight();
         // if (it.state === 'unlocked' && typeof showPreview === 'function') showPreview(it, g, li);
-        console.log("[Dimi]mouseenter ", it.state);
         if (it.state === 'unlocked') {
-          displayPreview(gFocusedElement, it.analysis, { preview: true, clear: false});
+          displayPreview(gFocusedElement, gGuidToFillResult[it.guid], { preview: true, clear: false});
         }
       });
       li.addEventListener('mouseleave', (e) => {
         if (it.state === 'unlocked') {
-          displayPreview(gFocusedElement, it.analysis, { preview: true, clear: true});
+          displayPreview(gFocusedElement, gGuidToFillResult[it.guid], { preview: true, clear: true});
         }
       });
 
@@ -423,14 +576,16 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
           // Start analysis/upload
           it.state = 'loading'; setItemState(li, 'loading');
           try {
-            console.log("[Dimi]onAnalyzeItem >>");
             const result = await onAnalyzeItem(it, g);
             // Dimi: We should use 'action sub-type' to distinguish action vs. analyze
             if (it.payload.subtype === 'action') {
               it.state = 'locked'; setItemState(li, 'locked');
             } else {
-              it.analysis = result || {};
+              gGuidToFillResult[it.guid] = result || {};
               it.state = 'unlocked'; setItemState(li, 'unlocked');
+              if (li.matches(":hover")) {
+                displayPreview(gFocusedElement, gGuidToFillResult[it.guid], { preview: true, clear: false});
+              }
             }
           } catch {
             it.state = 'error'; setItemState(li, 'error');
@@ -441,11 +596,14 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
           // Apply autofill
           try {
             onPick(it, g);
-            it.state = 'applied'; setItemState(li, 'applied');
+            it.state = 'applied';
+            setItemState(li, 'applied');
             setTimeout(() => { it.state = 'unlocked'; setItemState(li, 'unlocked'); }, 1600);
           } finally {}
         }
-        if (cur === 'applied') return;
+        if (cur === 'applied') {
+          return;
+        }
       });
 
       itemList.appendChild(li);
@@ -476,7 +634,8 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
     if (it.state === 'unlocked') {
       onPick(it, g);
       const li = shR.querySelector(`.ai-entry[data-index="${state.itemIndex}"]`);
-      it.state = 'applied'; setItemState(li, 'applied');
+      it.state = 'applied';
+      setItemState(li, 'applied');
       setTimeout(() => { it.state = 'unlocked'; setItemState(li, 'unlocked'); }, 1600);
       return;
     }
@@ -543,7 +702,7 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
     if (!state.open) return;
     const inLeft  = e.composedPath().includes(hostL) || e.composedPath().includes(shL.host);
     const inRight = e.composedPath().includes(hostR) || e.composedPath().includes(shR.host);
-    if (!inLeft && !inRight && e.target !== anchorEl) api.close();
+    if (!inLeft && !inRight && e.target !== _anchor) api.close();
   }
 
   // Initial render
@@ -585,6 +744,20 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
       state.catIndex = 0; state.itemIndex = 0;
       if (state.open) render();
     },
+
+    /** Change anchor element at runtime */
+    reanchor(newEl) {
+      _anchor = newEl || null;
+      if (state.open && _anchor) {
+        positionLeft();
+        positionRightAlignToActive();
+      }
+    },
+    setAnchorOffset(x = 0, y = 0) {
+      anchorOffsetX = x; anchorOffsetY = y;
+      if (state.open) { positionLeft(); positionRightAlignToActive(); }
+    },
+
     isOpen(){ return state.open; },
     setOverlap(px = 6){ overlapPx = px; if (state.open) positionRightAlignToActive(); },
     setGap(px = 8){ gap = px; if (state.open) { positionLeft(); positionRightAlignToActive(); } }
@@ -616,36 +789,77 @@ preview.id = 'autocomplete-preview';
 document.body.appendChild(preview);
 
 let gFocusedElement = null;
-let ignoreFocusAndBlur = false;
+let ignoreBlur = false;
 
 let gFormToAutocomplete = {};
-let gFormToLastAutofill = {};
+let gLastFilledGuid = null;
+
+let gShouldShowACByForm = new Map();
+
+const ELIGIBLE_ELEMENT_TYPES = ["input", "select", "textarea"];
+const ELIGIBLE_INPUT_TYPES = [
+  "text",
+  "email",
+  "tel",
+  "number",
+  "month",
+  "search",
+];
 
 document.addEventListener('focus', async (event) => {
-  if (ignoreFocusAndBlur) {
+  console.log("Focused element:", event.target);
+  const inputElement = event.target;
+
+  // Set a limitation when we trigger the autocomplete popup
+  const form = inputElement.form ?? inputElement.ownerDocument?.documentElement;
+  if (!form) {
+    console.log("No form");
+    return;
+  }
+  console.log("Show show?  this form has " + Array.from(form.querySelectorAll("input")).length + " total inputs.\n");
+
+  if (gFocusedElement === inputElement && gFormToAutocomplete[form]?.open) {
     return;
   }
 
-  const inputElement = event.target;
+  if (!gShouldShowACByForm.has(form)) {
+    let elements;
+    if (HTMLFormElement.isInstance(form)) {
+      elements = Array.from(form.elements);
+    } else {
+      elements = Array.from(form.querySelectorAll(ELIGIBLE_ELEMENT_TYPES.join(",")));
+    }
+    //elements = elements.filter(el => ELIGIBLE_INPUT_TYPES.includes(el.type));
 
-  if (inputElement.tagName === 'INPUT' && ['text', 'email'].includes(inputElement.type)) {
+    let shouldShow = elements.length >= 2;
+    gShouldShowACByForm.set(form, shouldShow);
+    if (!shouldShow) {
+      return;
+    }
+  } else if (gShouldShowACByForm.get(form) === false) {
+    return;
+  }
+
+  console.log("Eligible element focused:", inputElement);
+  if (ELIGIBLE_INPUT_TYPES.includes(inputElement.type)) {
     const text = await navigator.clipboard.readText();
-    browser.runtime.sendMessage({ msg: 'clipboard-changed', text });
 
-    let ac;
+    // Dimi: I forgot why we need to send the event here
+    //browser.runtime.sendMessage({ msg: 'clipboard-changed', text });
+
+    let ac = gFormToAutocomplete[form];
     const { version, entries } = await requestAutocompleteEntries();
-    let acpopup = gFormToAutocomplete[inputElement.form];
-    //if (version != acpopup?.version) {
-    if (true) {
+    if (version != ac?.version) {
       ac = makeTwoLevelAutocomplete(inputElement, entries, {
+        anchorOffsetX: 50, anchorOffsetY: 0,
         onPick(item, cat) {
-          displayPreview(gFocusedElement, item.analysis, { preview: false, clear: false});
-          gFormToLastAutofill[inputElement.form] = item.analysis;
+          displayPreview(gFocusedElement, gGuidToFillResult[item.guid], { preview: false, clear: false});
+          gLastFilledGuid = item.guid;
         },
         async onAnalyzeItem(item, cat) {
           if (item.payload.type === 'file' && item.payload.subtype === 'action') {
             try {
-              ignoreFocusAndBlur = true;
+              ignoreBlur = true;
               const files = await pickFiles({ accept: '.pdf', multiple: false });
               if (!files || files.length === 0) {
                 return;
@@ -657,7 +871,7 @@ document.addEventListener('focus', async (event) => {
               console.error('File selection or upload failed:', e);
               throw e;
             } finally {
-              ignoreFocusAndBlur = false;
+              ignoreBlur = false;
             }
           }
 
@@ -665,19 +879,24 @@ document.addEventListener('focus', async (event) => {
           return res;
         },
       });
-      gFormToAutocomplete[inputElement.form] = { popup: ac, version };
+      ac.version = version;
+      gFormToAutocomplete[form] = ac;
+      ac.open();
     } else {
-      ac = acpopup.popup;
+      ac.reanchor(inputElement);
+      ac.open();
     }
 
-    ac.open();
     gFocusedElement = inputElement;
     // Hide the popup when the input loses focus (blur event)
     inputElement.addEventListener('blur', function() {
-      if (ignoreFocusAndBlur) {
+      if (ignoreBlur) {
         return;
       }
       setTimeout(function() {
+        if (gFocusedElement != inputElement) {
+          return;
+        }
         ac?.close();
         gFocusedElement = null;
         // Add a delay to allow for click on the popup list items
@@ -711,9 +930,8 @@ function displayPreview(inputElement, suggestion, { preview = true, clear = fals
     return; // If no form is found, do nothing
   }
 
-  dump("[Dimi]display preview " + preview + "/ " + clear + "\n");
   form.fields.forEach(field => {
-    const element = document.querySelector(`[data-moz-autofill-inspect-id="${field.dataMozAutofillInspectId}"]`);;
+    const element = document.querySelector(`[data-moz-autofill-inspect-id="${field.dataMozAutofillInspectId}"]`);
 
     if (clear) {
       if ((preview && element.dataset.mozAutofillState === 'preview') ||
@@ -774,3 +992,122 @@ document.addEventListener('copy', (e) => {
 document.addEventListener('cut', (e) => {
   readClipboardAfterTick('cut');
 }, true);
+
+function getMarkup(form, captureValue = true) {
+  const clone = form.cloneNode(true);
+
+  // Copy user-entered state to attributes
+  if (captureValue) {
+    clone.querySelectorAll("input, textarea, select, div[contenteditable=\"true\"]").forEach((el, i) => {
+      const original = form.querySelectorAll("input, textarea, select, div[contenteditable=\"true\"]")[i];
+      if (!original) return;
+
+      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+        const type = (el.getAttribute("type") || "").toLowerCase();
+        if (type === "checkbox" || type === "radio") {
+          if (original.checked) el.setAttribute("checked", "");
+          else el.removeAttribute("checked");
+        } else {
+          // Only include text-like input values
+          console.log("set value to " + original.value);
+          el.setAttribute("value", original.value ?? "");
+        }
+      } else if (el.tagName === "SELECT") {
+        const value = original.value;
+        for (const opt of el.querySelectorAll("option")) {
+          if (opt.value === value) {
+            opt.setAttribute("selected", "");
+          } else {
+            opt.removeAttribute("selected");
+          }
+        }
+      }
+    });
+  }
+
+  const mediaTags = ['img', 'picture', 'video', 'audio', 'svg', 'canvas', 'object', 'embed'];
+  clone.querySelectorAll(mediaTags.join(',')).forEach(n => n.remove());
+
+  const layoutTags = ['div', 'span'];
+  let removed;
+  do {
+    removed = false;
+    clone.querySelectorAll(layoutTags.join(',')).forEach(el => {
+      if (!el.textContent &&
+          el.children.length === 0) {
+        el.remove();
+        removed = true;
+      }
+    });
+  } while (removed);
+
+  // We should use attribute that we want to keep instead
+  const KEEP_ATTRS = new Set([
+    "id","name","type","value", "checked", "selected", "autocomplete","inputmode","required","pattern",
+    "minlength","maxlength","min","max","step","placeholder","title",
+    "aria-label","aria-labelledby","aria-describedby", "data-moz-autofill-inspect-id", "contenteditable"]);
+
+  clone.querySelectorAll('*').forEach(el => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      const isData = name.startsWith('data-');
+      if (KEEP_ATTRS.has(name) || isData) {
+        continue;
+      }
+      el.removeAttribute(attr.name);
+    }
+  });
+
+  return clone.outerHTML;
+}
+
+async function captureFormSubmit(form, cause = { type: "unknown" }) {
+  console.log("Form submitted:", form, cause);
+  const url = location.href;          // or window.location.href
+  const time = new Date().toISOString();  // ISO 8601 format
+  const markup = getMarkup(form, true);
+  browser.runtime.sendMessage({ msg: 'form-submitted', url, time, markup });
+};
+
+// 1. Capture normal submit events
+//document.addEventListener(
+  //"submit",
+  //(ev) => {
+    //try {
+      //const form = ev.target;
+      //captureFormSubmit(form, { type: "submit_event", trusted: ev.isTrusted });
+    //} catch {}
+  //},
+  //true
+//);
+
+
+// 2. Capture clicks on submit buttons
+document.addEventListener(
+  "click",
+  (ev) => {
+    try {
+      const btn = ev.target.closest?.("button, input[type='submit'], input[type='image']");
+      if (!btn) {
+        return;
+      }
+
+      const form = btn.form ?? btn.ownerDocument?.documentElement;
+      if (!form) {
+        return;
+      }
+      captureFormSubmit(form, {
+        type: "click",
+        buttonName: btn.name || null,
+        buttonValue: btn.value || null,
+        trusted: ev.isTrusted,
+      });
+    } catch {}
+  },
+  true
+);
+
+browser.runtime.sendMessage({ msg: 'tab-changed' });
+window.addEventListener("unload", () => {
+  browser.runtime.sendMessage({ msg: 'tab-changed' });
+});

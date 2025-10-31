@@ -104,8 +104,10 @@ async function cachePutString(key, text, { ttlMs = 0 } = {}) {
 
 /* global JSZip */
 let mlSuggestions = {};
-const gCopiedTextArray = [];
-const gUploadedFileArray = [];
+let gCopiedTextArray = [];
+let gTabs = [];
+let gUploadedFileArray = [];
+let gFormHistory = [];
 
 function buildUserData(data) {
   const userData = { sources: [] };
@@ -139,6 +141,16 @@ function buildUserData(data) {
     return userData;
   }
 
+  if (data.history) {
+    data.history.forEach((historyItem) => {
+      userData.sources.push({
+        sourceType: "user submitted forms",
+        data: historyItem,
+      })
+    });
+    return userData;
+  }
+
   userData.sources.push({
     sourceType: "user stored addreseses",
     data: {
@@ -166,14 +178,21 @@ function buildUserData(data) {
   return userData;
 }
 
-function constructFillPrompt(params) {
+function constructFillPrompt(params, userRequest) {
   return `
 You are given:
-1) An analyzed JSON object describing forms and fields (from a previous step).
-2) userData: a structured, multi-source object with an array "sources", each containing:
-   - sourceType (clipboard|upload|history|persistent|opened tab|other), and data (arbitrary text/JSON).
+1) An analyzed JSON object describing forms and fields (from a previous step) in the following line:
+analyzedJson: ${JSON.stringify(params.analyzedJson)}
 
-Your task: For each field in the JSON, add "fillValue" according to the provided data. Output JSON only, no explanations.
+2) userData: a structured, multi-source object with an array "sources", each containing:
+   - sourceType (clipboard|upload|history|persistent|opened tab|other), and data (arbitrary text/JSON). the data is in the following line:
+userData: ${JSON.stringify(params.userData)}
+
+3) userRequest: A conversational sentence or question written by the user. Treat userRequest as a chat-style message expressing what the user wants to say. Use this to guide your filling decisions. the userRequest is in the following line:
+userRequest: ${userRequest}
+
+Your task:
+For each field in the analyzed JSON object, add "fillValue" according to the provided user data. Output JSON only, no explanations.
 
 Filling rules:
 - Decompose data when needed. Examples:
@@ -191,10 +210,6 @@ Notes:
 - Do NOT hallucinate values (e.g., do not generate a phone number).
 - Keep all "dataMozAutofillInspectId" values unchanged.
 - The language of output data should be based on the language of the user data.
-
-Input:
-- analyzedJson: ${JSON.stringify(params.analyzedJson)}
-- userData: ${JSON.stringify(params.userData)}
 
 Output format (JSON only):
 {
@@ -226,7 +241,7 @@ function constructAnalyzePrompt(params) {
      - If the data represents a name, email, or phone number, try to autofill relevant fields that match those categories.
      - If the data is in a structured format (e.g., address="123 Main St"), map the appropriate parts of the address (e.g., street name, city, zip code) to the corresponding fields in the form.
 3. Identify Fields:
-   For each form, list all the input, textarea, and select fields that with "data-moz-autofill-inspect-id" attribute, if the attribute doesn't exist, omit the field. For each field:
+   For each form, list all the input, textarea, select, and div with contenteditable attribute fields that have "data-moz-autofill-inspect-id" attribute, if the attribute doesn't exist, omit the field. For each field:
    - Classify the field (e.g., Name, Email, Phone Number, Date of Birth, etc.) based on the content.
    - If the field type is unknown, label it as Unknown.
    - For each field, collect requirement description by looking at user-visible instructions (label, placeholder, aria text, nearby hints/help/error/legend). Requirement refers to format or size restriction for the field, not the field type. Do not include signals from HTML attribute like "required", "pattern", "maxlength", etc.
@@ -259,6 +274,36 @@ Provided Information:
 `;
 }
 
+function constructSubmitPrompt(params) {
+  return `You are provided with information related to a form user submitted . Please analyze the data and return a json object.
+1. Input Data contains markup of the form users submitted. value filled by the user is in 'value', 'checked', or 'selected' attribute
+
+2. Output Format:
+Provide the result in the following JSON format:
+{
+  "forms": [
+    {
+      "formType": "A short description of the form type, e.g., 'Address', 'Credit Card', 'Passport', 'Job Application', etc.",
+      "formDescription": "A short description of the intention of this form, e.g. 'Book a flight to Berlin', 'Book a snowboarding course for John Doe', 'Sign-up a news letter form', etc.",
+      "fields": [
+        {
+          "fieldType": "Credit Card",
+          "value": "", // User filled value
+        },
+        {
+          "fieldType": "Expiry Date",
+          "value": "", // User filled value
+        },
+      ]
+    }
+  ]
+}
+
+Provided Information:
+  - HTML markup of the form: ${params.markup}
+`;
+}
+
 let conversationHistory = [
   {
     "role": 'system',
@@ -283,6 +328,7 @@ async function getOpenAIResponse(prompt) {
     let content = await cacheGetString(key);
 
     if (!content) {
+      const openai_api_key = "REDACTED_OPENAI_KEY";
       console.log("[Dimi]send completion request to OpenAI >>\n");
       const response = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
@@ -333,12 +379,16 @@ async function getOpenAIResponse(prompt) {
  * @param {String} progress
  *        The current progress string.
  */
-function notifyProgress(tabId, progress) {
-  browser.runtime.sendMessage({
-    msg: "notify-progress",
-    tabId,
-    progress,
-  });
+async function notifyProgress(tabId, progress) {
+  try {
+    await browser.runtime.sendMessage({
+      msg: "notify-progress",
+      tabId,
+      progress,
+    });
+  } catch {
+
+  }
 }
 
 /**
@@ -972,7 +1022,7 @@ class AutofillFeature {
       },
       func: () => {
         document
-          .querySelectorAll("input, select, iframe")
+          .querySelectorAll("input, select, iframe, textarea, div[contenteditable=\"true\"]")
           .forEach((element) => {
             const INSPECT_ATTRIBUTE = "data-moz-autofill-inspect-id";
             let uuid = element.getAttribute(INSPECT_ATTRIBUTE);
@@ -1052,7 +1102,7 @@ class AIModeFeature {
       },
       func: () => {
         document
-          .querySelectorAll("input, select, textarea")
+          .querySelectorAll("input, select, iframe, textarea, div[contenteditable=\"true\"]")
           .forEach((element, idx) => {
             const INSPECT_ATTRIBUTE = "data-moz-autofill-inspect-id";
             element.setAttribute(INSPECT_ATTRIBUTE, String(idx));
@@ -1093,64 +1143,74 @@ class AIModeFeature {
     return fieldDetails;
   }
 
-  static async inspect(tabId) {
+  static async inspect(tabId, markup) {
     try {
-      let pageMarkup;
-      await AIModeFeature.#setInspectId(tabId);
-      await browser.scripting.executeScript({
-        target: { tabId },
-        func: () => {
-          return Array.from(document.querySelectorAll('form')).map(form => {
-            if (!form.checkVisibility({
-              visibilityProperty: true,
-                opacityProperty: true,
-                contentVisibilityAuto: true,
-            })) {
-              return ''; // Skip invisible forms
+      let pageMarkup = markup;
+      if (!markup) {
+        await AIModeFeature.#setInspectId(tabId);
+        await browser.scripting.executeScript({
+          target: { tabId },
+          func: () => {
+            let forms = Array.from(document.querySelectorAll('form'));
+            if (!forms.length) {
+              console.log("No Form");
+              forms = [document.documentElement];
             }
+            return forms.map(form => {
+              if (!form.checkVisibility({
+                visibilityProperty: true,
+                  opacityProperty: true,
+                  contentVisibilityAuto: true,
+              })) {
+                console.log("This form is invisible");
+                return ''; // Skip invisible forms
+              }
 
-            const clone = form.cloneNode(true);
+              const clone = form.cloneNode(true);
 
-            const mediaTags = ['img', 'picture', 'video', 'audio', 'svg', 'canvas', 'object', 'embed'];
-            clone.querySelectorAll(mediaTags.join(',')).forEach(n => n.remove());
+              const mediaTags = ['img', 'picture', 'video', 'audio', 'svg', 'canvas', 'object', 'embed'];
+              clone.querySelectorAll(mediaTags.join(',')).forEach(n => n.remove());
 
-            const layoutTags = ['div', 'span'];
-            let removed;
-            do {
-              removed = false;
-              clone.querySelectorAll(layoutTags.join(',')).forEach(el => {
-                if (!el.textContent &&
-                    el.children.length === 0) {
-                  el.remove();
-                  removed = true;
+              const layoutTags = ['div', 'span'];
+              let removed;
+              do {
+                removed = false;
+                clone.querySelectorAll(layoutTags.join(',')).forEach(el => {
+                  if (!el.textContent &&
+                      el.children.length === 0 &&
+                      !el.hasAttribute("contenteditable")) {
+                    el.remove();
+                    removed = true;
+                  }
+                });
+              } while (removed);
+
+              // We should use attribute that we want to keep instead
+              const KEEP_ATTRS = new Set([
+                "id","name","type","autocomplete","inputmode","required","pattern",
+                "minlength","maxlength","min","max","step","placeholder","title",
+                "aria-label","aria-labelledby","aria-describedby", "data-moz-autofill-inspect-id", "contenteditable"]);
+
+              clone.querySelectorAll('*').forEach(el => {
+                for (const attr of Array.from(el.attributes)) {
+                  const name = attr.name.toLowerCase();
+                  const isData = name.startsWith('data-');
+                  if (KEEP_ATTRS.has(name) || isData) {
+                    continue;
+                  }
+                  el.removeAttribute(attr.name);
                 }
               });
-            } while (removed);
 
-            // We should use attribute that we want to keep instead
-            const KEEP_ATTRS = new Set([
-              "id","name","type","autocomplete","inputmode","required","pattern",
-              "minlength","maxlength","min","max","step","placeholder","title",
-              "aria-label","aria-labelledby","aria-describedby"]);
+              return clone.outerHTML;
+            }).join('\n');
+          },
+        })
+        .then((result) => {
+          pageMarkup = result[0].result;
+        });
 
-            clone.querySelectorAll('*').forEach(el => {
-              for (const attr of Array.from(el.attributes)) {
-                const name = attr.name.toLowerCase();
-                const isData = name.startsWith('data-');
-                if (KEEP_ATTRS.has(name) || isData) {
-                  continue;
-                }
-                el.removeAttribute(attr.name);
-              }
-            });
-
-            return clone.outerHTML;
-          }).join('\n');
-        },
-      })
-      .then((result) => {
-        pageMarkup = result[0].result;
-      });
+      }
       console.log("[Dimi]pageMarkup is " + pageMarkup + "\n");
       notifyProgress(tabId, "AI processing...");
 
@@ -1166,7 +1226,6 @@ class AIModeFeature {
         });
       } catch (error) {
       notifyProgress(tabId, "AI processing failed with error " + error);
-      console.warn("Failed to send inspect-complete message:", error);
     }
   }
 
@@ -1180,7 +1239,7 @@ class AIModeFeature {
       content = await getOpenAIResponse(constructFillPrompt({
         analyzedJson: mlSuggestions[tabId],
         userData,
-      }));
+      }, data.userInput));
       notifyProgress(tabId, "AI processing complete");
 
       console.log("[Dimi]AI response content is " + JSON.stringify(content) + "\n");
@@ -1200,6 +1259,20 @@ class AIModeFeature {
     return content;
   }
 
+  static async generateSubmittedHistory(data) {
+    let content;
+    try {
+      content = await getOpenAIResponse(constructSubmitPrompt(data));
+      console.log("[Dimi]AI response content is " + JSON.stringify(content) + "\n");
+      gFormHistory.push({
+        url: data.url,
+        time: data.time,
+        formData: content.forms[0],
+      })
+    } catch (error) {
+    }
+  }
+
   static async queryTabs() {
     const results = [];
     const tabs = await browser.tabs.query(
@@ -1209,6 +1282,12 @@ class AIModeFeature {
     );
     for (const tab of tabs) {
       const { id, title, url } = tab;
+
+      const foundTab = gTabs.find(tab => tab.id == id && tab.url == url);
+      if (foundTab) {
+        results.push(foundTab);
+        continue;
+      }
 
       let innerText = "";
       if (!url || !url.startsWith("http")) {
@@ -1223,11 +1302,11 @@ class AIModeFeature {
         args: [{ maxLen: 200000 }]
       });
       innerText = result ?? "";
-      results.push({ id, title, url, innerText });
 
-      //console.log(`[Dimi]queryTabs: ${id} - ${title} - ${url} - ${innerText.slice(0, 1000)}`);
+      results.push({ id, title, url, innerText, guid: crypto.randomUUID() });
     }
-    return results;
+    gTabs = results;
+    return gTabs;
   }
 
   static acData = {};
@@ -1236,14 +1315,24 @@ class AIModeFeature {
       version: AIModeFeature.acData.version ? AIModeFeature.acData.version + 1 : 1,
       entries: [
         {
+          label: 'FormHistory',
+          items: gFormHistory.map((item, idx) => (
+            {
+              primary: `[${new URL(item.url).hostname}]${item.formData.formDescription}`,
+              guid: item.guid,
+              payload: { type: 'formHistory', idx }
+            }))
+        },
+        {
           label: 'Clipboard',
-          items: gCopiedTextArray.map(text => ({ primary: text, payload: { type: 'clipboard' } }))
+          items: gCopiedTextArray.map(item => ({ primary: item.text, guid: item.guid, payload: { type: 'clipboard' } }))
         },
         {
           label: 'Tabs',
           items: (await AIModeFeature.queryTabs()).map(tab => ({
             primary: tab.title || tab.url,
             secondary: tab.url,
+            guid: tab.guid,
             payload: { type: 'tab', tabId: tab.id, url: tab.url, text: tab.innerText }
           }))
         },
@@ -1251,13 +1340,23 @@ class AIModeFeature {
           label: 'Upload File',
           items: [
             { primary: 'Click to upload', payload: { type: 'file', subtype: 'action' } },
-            ...gUploadedFileArray.map((file, idx) => ({ primary: file.name, payload: { type: 'file', idx } }))
+            ...gUploadedFileArray.map((file, idx) => ({ primary: file.name, guid: file.guid, payload: { type: 'file', idx } }))
           ]
+        },
+        {
+          label: 'User Input',
+          items: [{}], // dummy
+          subtype: 'text',
         },
         {
           label: 'Clear Autofill',
           type: 'action',
           subtype: 'clear-autofill',
+        },
+        {
+          label: 'Analyze Page',
+          type: 'action',
+          subtype: 'analyze-page',
         },
         {
           label: 'Analyze Form',
@@ -1281,7 +1380,7 @@ async function handleMessage(request, sender) {
       const { changes } = request;
       HighlightFeature.removeAllHighlightOverlay(tabId);
       if (request.aimode) {
-        AIModeFeature.inspect(tabId);
+        AIModeFeature.inspect(tabId, request.markup);
       } else {
         AutofillFeature.inspect(tabId, changes);
       }
@@ -1409,6 +1508,8 @@ async function handleMessage(request, sender) {
     case "request-autocomplete-entries": {
       if (!AIModeFeature.acData.version) {
         await AIModeFeature.buildAutoCompleteEntries();
+      } else {
+
       }
       return AIModeFeature.acData;
     }
@@ -1416,31 +1517,38 @@ async function handleMessage(request, sender) {
       const MAX_COPIED_ITEM = 3;
       const text = (request.text || '').trim();
       if (text) {
-        const i = gCopiedTextArray.indexOf(text);
+        const i = gCopiedTextArray.map(item => item.text).indexOf(text);
         if (i === 0) {
           return; // already the most recent
         }
+        let guid;
         if (i > 0) {
-          gCopiedTextArray.splice(i, 1); // remove existing
+          const obj = gCopiedTextArray.splice(i, 1); // remove existing
+          guid = obj.guid;
+        } else {
+          guid = crypto.randomUUID();
         }
         if (i !== 0) {
-          gCopiedTextArray.unshift(text); // add/move to front
+          gCopiedTextArray.unshift({text, guid}); // add/move to front
         }
         if (gCopiedTextArray.length > MAX_COPIED_ITEM) {
           gCopiedTextArray.length = MAX_COPIED_ITEM;
         }
-        console.log("[Dimi]clipboard-changed: " + JSON.stringify(gCopiedTextArray) + "\n");
       }
+      console.log("clipboard change");
       await AIModeFeature.buildAutoCompleteEntries();
       break;
     }
     case "file-uploaded": {
       const { name, type, data } = request.file;
       const text = await runPdfJS(data);
-      gUploadedFileArray.push({ name, type, text });
+      const guid = crypto.randomUUID();
+      gUploadedFileArray.push({ name, type, text, guid });
+      console.log("file upload");
       await AIModeFeature.buildAutoCompleteEntries();
       break;
     }
+    /* the content asks background script to analyze what to fill based on the clicked entry */
     case "ai-analyze-item": {
       const { primary, payload } = request.item;
       if (payload.type === 'clipboard' && primary) {
@@ -1458,7 +1566,32 @@ async function handleMessage(request, sender) {
         const files = [gUploadedFileArray[payload.idx]];
         const res = await AIModeFeature.generateFill(tabId, { files });
         return res;
+      } else if (payload.type === 'formHistory' && payload.subtype != 'action') {
+        let history = [];
+        if (payload.idx) {
+          history = [gFormHistory[payload.idx]];
+        } else {
+          history = gFormHistory;
+        }
+        const res = await AIModeFeature.generateFill(tabId, { history });
+        return res;
+      } else if (payload.type == 'user-input' && payload.text) {
+        const res = await AIModeFeature.generateFill(tabId, { userInput: payload.text });
+        return res;
       }
+    }
+    case "form-submitted": {
+      const { url, time, markup } = request;
+      console.log("[Dimi]url is " + url + "\n");
+      console.log("[Dimi]time is " + time + "\n");
+      console.log("[Dimi]makrup is " + markup + "\n");
+
+      await AIModeFeature.generateSubmittedHistory({ url, time, markup });
+      console.log("form submitted");
+      await AIModeFeature.buildAutoCompleteEntries();
+    }
+    case "tab-changed": {
+      await AIModeFeature.buildAutoCompleteEntries();
     }
   }
 }
