@@ -103,7 +103,6 @@ async function cachePutString(key, text, { ttlMs = 0 } = {}) {
 }
 
 /* global JSZip */
-let mlSuggestions = {};
 let gCopiedTextArray = [];
 let gTabs = [];
 let gUploadedFileArray = [];
@@ -155,6 +154,7 @@ function buildUserData(data) {
     sourceType: "user stored addreseses",
     data: {
       "name": "John Doe",
+      "birthday": "1990-03-03",
       organization: "World Wide Web Consortium",
       "street-address": "32 Vassar Street\nMIT Room 32-G524",
       "address-level2": "Cambridge",
@@ -163,6 +163,27 @@ function buildUserData(data) {
       country: "US",
       tel: "+16172535702",
       email: "timbl@w3.org",
+    },
+  });
+  userData.sources.push({
+    sourceType: "user stored addreseses",
+    data: {
+      "name": "Alice Doe",
+      "birthday": "2016-01-01",
+    },
+  });
+  userData.sources.push({
+    sourceType: "user stored addreseses",
+    data: {
+      "name": "Ben Doe",
+      "birthday": "2018-06-06",
+    },
+  });
+  userData.sources.push({
+    sourceType: "user stored addreseses",
+    data: {
+      "name": "Emily Miller",
+      "birthday": "1991-03-03",
     },
   });
   userData.sources.push({
@@ -232,7 +253,7 @@ Output format (JSON only):
 }
 
 function constructAnalyzePrompt(params) {
-  return `You are provided with personal information and a webpage's HTML markup. Please analyze the page to identify any forms, their types, and the fillable fields within them.
+  return `You are provided with a webpage's HTML markup. Please analyze the page to identify any forms, their types, and the fillable fields within them.
 1. Identify Forms:
    Count the number of forms on the page and determine the type of each form (e.g., Address, Credit Card, Job Application, etc.).
 2. Extract Provided Data:
@@ -301,6 +322,16 @@ Provide the result in the following JSON format:
 
 Provided Information:
   - HTML markup of the form: ${params.markup}
+`;
+}
+
+function constructTranslateFillPrompt(params, targetLanguage) {
+  return `
+You are given an analyzed JSON object describing forms and fields in the following line:
+analyzedJson: ${JSON.stringify(params)}
+
+Your task is to translate the 'fillValue' fields into ${targetLanguage}.
+The output format should be the same JSON structure, but with 'fillValue' fields translated.
 `;
 }
 
@@ -1092,6 +1123,28 @@ class AutofillFeature {
 }
 
 class AIModeFeature {
+  static async #openDebugTabWithMarkup(pageMarkup) {
+    const tab = await browser.tabs.create({ url: "about:blank", active: true });
+
+    await new Promise(resolve => {
+      function listener(tabId, changeInfo) {
+        if (tabId === tab.id && changeInfo.status === "complete") {
+          browser.tabs.onUpdated.removeListener(listener);
+          resolve();
+        }
+      }
+      browser.tabs.onUpdated.addListener(listener);
+    });
+
+    await browser.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: htmlFragment => {
+        console.log("update ineer");
+        document.body.innerHTML = htmlFragment;
+      },
+      args: [pageMarkup],
+    });
+  }
 
   static async #setInspectId(tabId) {
     const frames = await browser.webNavigation.getAllFrames({ tabId });
@@ -1144,6 +1197,7 @@ class AIModeFeature {
   }
 
   static async inspect(tabId, markup) {
+    let content;
     try {
       let pageMarkup = markup;
       if (!markup) {
@@ -1168,10 +1222,51 @@ class AIModeFeature {
 
               const clone = form.cloneNode(true);
 
+              const walker = document.createTreeWalker(clone, NodeFilter.SHOW_COMMENT);
+              const comments = [];
+              for (let n; (n = walker.nextNode()); ) {
+                comments.push(n);
+              }
+              comments.forEach(n => n.remove());
+
               const mediaTags = ['img', 'picture', 'video', 'audio', 'svg', 'canvas', 'object', 'embed'];
-              clone.querySelectorAll(mediaTags.join(',')).forEach(n => n.remove());
+              const scriptTags = ["script", "noscript"];
+              const metaTags = ['meta'];
+              const styleTags = ["style", "link"];
+              clone.querySelectorAll([...mediaTags, ...metaTags, ...styleTags, ...scriptTags]
+                .join(','))
+                .forEach(n => n.remove());
+
+              const UNWRAP_TAGS = [
+                "em", "i", "b", "strong", "u", "small", "big",
+                "mark", "abbr", "cite", "dfn", "s", "strike", "tt",
+                "q", "var", "samp", "kbd", "bdi", "bdo", "font"
+              ];
+              UNWRAP_TAGS.forEach(tag => {
+                clone.querySelectorAll(tag).forEach(el => {
+                  const fragment = document.createDocumentFragment();
+                  while (el.firstChild) fragment.appendChild(el.firstChild);
+                  el.replaceWith(fragment);
+                });
+              });
 
               const layoutTags = ['div', 'span'];
+
+              // Remove whitespace-only text nodes inside layout containers (div/span).
+              // This is slightly aggressive but safe for layout-only elements.
+              // It reduces noise and helps wrapper-flattening logic.
+              clone.querySelectorAll(layoutTags.join(",")).forEach(el => {
+                Array.from(el.childNodes).forEach(node => {
+                  if (
+                    node.nodeType === Node.TEXT_NODE &&
+                    !node.textContent.trim() // text is only whitespace
+                  ) {
+                    node.remove();
+                  }
+                });
+              });
+
+              // Remove empty layout containers (no text, no children, no contenteditable)
               let removed;
               do {
                 removed = false;
@@ -1191,14 +1286,130 @@ class AIModeFeature {
                 "minlength","maxlength","min","max","step","placeholder","title",
                 "aria-label","aria-labelledby","aria-describedby", "data-moz-autofill-inspect-id", "contenteditable"]);
 
-              clone.querySelectorAll('*').forEach(el => {
+              [clone, ...clone.querySelectorAll('*')].forEach(el => {
                 for (const attr of Array.from(el.attributes)) {
                   const name = attr.name.toLowerCase();
-                  const isData = name.startsWith('data-');
-                  if (KEEP_ATTRS.has(name) || isData) {
+                  //const isData = name.startsWith('data-');
+                  //if (KEEP_ATTRS.has(name) || isData) {
+                  if (KEEP_ATTRS.has(name)) {
                     continue;
                   }
                   el.removeAttribute(attr.name);
+                }
+              });
+
+              let changed;
+              do {
+                changed = false;
+
+                clone.querySelectorAll(layoutTags.join(",")).forEach(el => {
+                  const parent = el.parentNode;
+                  if (!parent) {
+                    return;
+                  }
+
+                  // Ignore whitespace-only text nodes inside this container
+                  const meaningfulChildren = Array.from(el.childNodes).filter(node => {
+                    return !(
+                      node.nodeType === Node.TEXT_NODE &&
+                      !node.textContent.trim()
+                    );
+                  });
+
+                  const child = meaningfulChildren.length === 1 ? meaningfulChildren[0] : null;
+
+                  // ────────────────────────────────────────────────
+                  // RULE 1 — same-tag pure wrapper flatten
+                  // <span><span>text</span></span> → <span>text</span>
+                  // ────────────────────────────────────────────────
+                  if (
+                    child &&
+                    el.attributes.length === 0 &&
+                    child.tagName === el.tagName &&
+                    child.attributes.length === 0
+                  ) {
+                    while (child.firstChild) {
+                      el.appendChild(child.firstChild);
+                    }
+                    child.remove();
+                    changed = true;
+                    return;
+                  }
+
+                  // ────────────────────────────────────────────────
+                  // RULE 2 — parent pure wrapper, child has attributes OR different tag
+                  // <span><span id="label">Text</span></span> → <span id="label">Text</span>
+                  // <div><span id="label">…</span></div> → <span id="label">…</span>
+                  // ────────────────────────────────────────────────
+                  if (
+                    child &&
+                    el.attributes.length === 0 &&
+                    meaningfulChildren.length === 1
+                  ) {
+                    el.replaceWith(child);
+                    changed = true;
+                    return;
+                  }
+
+                  // ────────────────────────────────────────────────
+                  // RULE 3 — unwrap pure container with no meaningful siblings
+                  // <form>
+                  //   <div>   ← pure container, only child → unwrap
+                  //     <span>...</span>
+                  //   </div>
+                  // </form>
+                  // ────────────────────────────────────────────────
+                  if (el.attributes.length === 0) {
+                    // Count meaningful siblings in parent
+                    const meaningfulSiblings = Array.from(parent.childNodes).filter(node => {
+                      if (node === el) return false;
+                      if (
+                        node.nodeType === Node.TEXT_NODE &&
+                        !node.textContent.trim()
+                      ) return false;
+                      return true;
+                    });
+
+                    // no sibling → unwrap
+                    if (meaningfulSiblings.length === 0) {
+                      const frag = document.createDocumentFragment();
+                      while (el.firstChild) {
+                        frag.appendChild(el.firstChild);
+                      }
+                      el.replaceWith(frag);
+                      changed = true;
+                      return;
+                    }
+                  }
+                });
+
+              } while (changed);
+
+              // 7) Generic empty-element cleaner (for a/ul/li/section/header/etc.)
+              const NEVER_AUTO_REMOVE_TAGS = new Set([
+                "form", "label", "input", "textarea", "select", "option", "button", "fieldset",
+                "legend", "table", "tbody", "thead", "tfoot", "tr", "th", "td", "datalist",
+              ]);
+
+              function hasMeaningfulChildren(el) {
+                return Array.from(el.childNodes).some(node => {
+                  if (node.nodeType === Node.TEXT_NODE) {
+                    return !!node.textContent.trim();
+                  }
+                  if (node.nodeType === Node.ELEMENT_NODE) {
+                    return true;
+                  }
+                  return false;
+                });
+              }
+
+              clone.querySelectorAll("*").forEach(el => {
+                const tag = el.tagName.toLowerCase();
+                if (NEVER_AUTO_REMOVE_TAGS.has(tag)) {
+                  return;
+                }
+                if (!hasMeaningfulChildren(el)) {
+                  el.remove();
                 }
               });
 
@@ -1208,28 +1419,33 @@ class AIModeFeature {
         })
         .then((result) => {
           pageMarkup = result[0].result;
+          pageMarkup = pageMarkup.replace(/>\s+</g, '><');
         });
-
       }
+
       console.log("[Dimi]pageMarkup is " + pageMarkup + "\n");
+
+      await AIModeFeature.#openDebugTabWithMarkup(pageMarkup);
+
       notifyProgress(tabId, "AI processing...");
 
-      const content = await getOpenAIResponse(constructAnalyzePrompt({pageMarkup}));
+      content = await getOpenAIResponse(constructAnalyzePrompt({pageMarkup}));
       notifyProgress(tabId, "AI processing complete");
 
-      mlSuggestions[tabId] = content;
       console.log("[Dimi]AI response content is " + JSON.stringify(content) + "\n");
       await browser.runtime.sendMessage({
         msg: "inspect-complete",
         tabId,
         data: AIModeFeature.convertResponseToFieldDetails(content),
-        });
-      } catch (error) {
+      });
+      console.log("[Dimi]send inspect-complete message complete\n");
+    } catch (error) {
       notifyProgress(tabId, "AI processing failed with error " + error);
     }
+    return content;
   }
 
-  static async generateFill(tabId, data) {
+  static async generateFill(tabId, data, analyzedJson) {
     let content;
     try {
       notifyProgress(tabId, "AI processing...");
@@ -1237,7 +1453,7 @@ class AIModeFeature {
       const userData = buildUserData(data);
       console.log("[Dimi]userData is " + JSON.stringify(userData) + "\n");
       content = await getOpenAIResponse(constructFillPrompt({
-        analyzedJson: mlSuggestions[tabId],
+        analyzedJson,
         userData,
       }, data.userInput));
       notifyProgress(tabId, "AI processing complete");
@@ -1277,11 +1493,15 @@ class AIModeFeature {
     const results = [];
     const tabs = await browser.tabs.query(
       {
+        status: "complete",
+        discarded: false,
         currentWindow: true,
       }
     );
+    console.log("Query tabs");
     for (const tab of tabs) {
       const { id, title, url } = tab;
+      console.log(`Tab: id=${id}, title=${title}, url=${url}`);
 
       const foundTab = gTabs.find(tab => tab.id == id && tab.url == url);
       if (foundTab) {
@@ -1314,15 +1534,15 @@ class AIModeFeature {
     AIModeFeature.acData = {
       version: AIModeFeature.acData.version ? AIModeFeature.acData.version + 1 : 1,
       entries: [
-        {
-          label: 'FormHistory',
-          items: gFormHistory.map((item, idx) => (
-            {
-              primary: `[${new URL(item.url).hostname}]${item.formData.formDescription}`,
-              guid: item.guid,
-              payload: { type: 'formHistory', idx }
-            }))
-        },
+        //{
+          //label: 'FormHistory',
+          //items: gFormHistory.map((item, idx) => (
+            //{
+              //primary: `[${new URL(item.url).hostname}]${item.formData.formDescription}`,
+              //guid: item.guid,
+              //payload: { type: 'formHistory', idx }
+            //}))
+        //},
         {
           label: 'Clipboard',
           items: gCopiedTextArray.map(item => ({ primary: item.text, guid: item.guid, payload: { type: 'clipboard' } }))
@@ -1349,9 +1569,24 @@ class AIModeFeature {
           subtype: 'text',
         },
         {
+          label: 'Saved Address',
+          items: [
+            { primary: 'All addresses', payload: { type: 'saved' }, guid: 'saved-addresses' },
+          ],
+          subtype: 'translate-autofill',
+        },
+        {
           label: 'Clear Autofill',
           type: 'action',
           subtype: 'clear-autofill',
+        },
+        {
+          label: 'Translate Autofill',
+          items: [
+            { primary: 'English', payload: { type: 'translate'}, guid: 'translate-english' },
+            { primary: 'German', payload: { type: 'translate'}, guid: 'translate-german'   },
+            { primary: 'Chinese', payload: { type: 'translate'}, guid: 'translate-chinese' }],
+          subtype: 'translate-autofill',
         },
         {
           label: 'Analyze Page',
@@ -1380,15 +1615,12 @@ async function handleMessage(request, sender) {
       const { changes } = request;
       HighlightFeature.removeAllHighlightOverlay(tabId);
       if (request.aimode) {
-        AIModeFeature.inspect(tabId, request.markup);
+        const res = await AIModeFeature.inspect(tabId, request.markup);
+        console.log("[Dimi]inspect result is " + JSON.stringify(res) + "\n");
+        return res;
       } else {
         AutofillFeature.inspect(tabId, changes);
       }
-      break;
-    }
-    case "generate-fill": {
-      const { files, clipboardText, tabData } = request;
-      AIModeFeature.generateFill(tabId, { files, clipboardText, tabData });
       break;
     }
     case "set-test-records": {
@@ -1506,11 +1738,11 @@ async function handleMessage(request, sender) {
       break;
     }
     case "request-autocomplete-entries": {
+      // Currently there is an issue when an opened tab is priviledged, it crashes
       if (!AIModeFeature.acData.version) {
         await AIModeFeature.buildAutoCompleteEntries();
-      } else {
-
       }
+
       return AIModeFeature.acData;
     }
     case "clipboard-changed": {
@@ -1551,8 +1783,9 @@ async function handleMessage(request, sender) {
     /* the content asks background script to analyze what to fill based on the clicked entry */
     case "ai-analyze-item": {
       const { primary, payload } = request.item;
+      const analyzedJson = request.analyzedJson;
       if (payload.type === 'clipboard' && primary) {
-        const res = await AIModeFeature.generateFill(tabId, { clipboardText: primary });
+        const res = await AIModeFeature.generateFill(tabId, { clipboardText: primary }, analyzedJson);
         return res;
       } else if (payload.type === 'tab') {
         const tabData = {
@@ -1560,11 +1793,11 @@ async function handleMessage(request, sender) {
           url: payload.url,
           innerText: payload.text,
         }
-        const res = await AIModeFeature.generateFill(tabId, { tabData });
+        const res = await AIModeFeature.generateFill(tabId, { tabData }, analyzedJson);
         return res;
       } else if (payload.type === 'file' && payload.subtype != 'action') {
         const files = [gUploadedFileArray[payload.idx]];
-        const res = await AIModeFeature.generateFill(tabId, { files });
+        const res = await AIModeFeature.generateFill(tabId, { files }, analyzedJson);
         return res;
       } else if (payload.type === 'formHistory' && payload.subtype != 'action') {
         let history = [];
@@ -1573,10 +1806,13 @@ async function handleMessage(request, sender) {
         } else {
           history = gFormHistory;
         }
-        const res = await AIModeFeature.generateFill(tabId, { history });
+        const res = await AIModeFeature.generateFill(tabId, { history }, analyzedJson);
         return res;
       } else if (payload.type == 'user-input' && payload.text) {
-        const res = await AIModeFeature.generateFill(tabId, { userInput: payload.text });
+        const res = await AIModeFeature.generateFill(tabId, { userInput: payload.text }, analyzedJson);
+        return res;
+      } else if (payload.type == 'saved') {
+        const res = await AIModeFeature.generateFill(tabId, {}, analyzedJson);
         return res;
       }
     }
@@ -1589,9 +1825,16 @@ async function handleMessage(request, sender) {
       await AIModeFeature.generateSubmittedHistory({ url, time, markup });
       console.log("form submitted");
       await AIModeFeature.buildAutoCompleteEntries();
+      break;
     }
     case "tab-changed": {
       await AIModeFeature.buildAutoCompleteEntries();
+      break;
+    }
+    case "translate": {
+      console.log("transalte " + JSON.stringify(request.item));
+      const res = await getOpenAIResponse(constructTranslateFillPrompt(request.item, request.target));
+      return res;
     }
   }
 }

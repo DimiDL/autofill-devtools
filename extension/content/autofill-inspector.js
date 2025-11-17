@@ -186,7 +186,6 @@ class AutofillInspector {
 
   #buttonClickHandlers = [
     ["autofill-inspect-start-button", () => this.inspect()],
-    ["autofill-generate-fill-button", () => this.generateFill()],
     ["autofill-inspect-element-button", () => this.onInspectElement()],
     ["autofill-screenshot-button", () => this.onScreenshot()],
     ["autofill-download-button", () => this.onDownloadPage()],
@@ -302,11 +301,9 @@ class AutofillInspector {
           ...item,
         }));
 
-        if (this.#originFieldNameByInspectId.size == 0) {
-          this.#inspectedFieldDetails.forEach((fd) =>
-            this.#originFieldNameByInspectId.set(fd.inspectId, fd.fieldName),
-          );
-        }
+        this.#inspectedFieldDetails.forEach((fd) =>
+          this.#originFieldNameByInspectId.set(fd.inspectId, fd.fieldName),
+        );
         this.#updateFieldsInfo(this.#inspectedFieldDetails);
 
         // Unblock those waiting for inspect results
@@ -370,10 +367,6 @@ class AutofillInspector {
         break;
       }
     }
-
-    // form history
-    
-    sendMessage("generate-fill", { files, clipboardText, tabData });
   }
 
   /**
@@ -576,7 +569,7 @@ class AutofillInspector {
     listContainer.appendChild(listItem);
     return checkbox;
   }
-  
+
   #filelist = [];
   #tablist = [];
 
