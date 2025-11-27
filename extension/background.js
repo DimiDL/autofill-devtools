@@ -4,6 +4,8 @@
 
 "use strict";
 
+import * as Prompt from "./prompt.js";
+
 async function runPdfJS(arrayBuffer) {
   const url = browser.runtime.getURL("/libs/pdf.mjs");
 
@@ -24,82 +26,6 @@ async function runPdfJS(arrayBuffer) {
   const textContent = pageTexts.join(" ");
   console.log("Text extracted:", textContent);
   return textContent;
-}
-
-// --- SHA-256 (hex) of a string ---
-async function sha256Hex(str) {
-  const enc = new TextEncoder().encode(str);
-  const buf = await crypto.subtle.digest('SHA-256', enc);
-  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-// --- IndexedDB boilerplate ---
-function openDB() {
-  return new Promise((res, rej) => {
-    const req = indexedDB.open('openai-string-cache', 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      const store = db.createObjectStore('texts', { keyPath: 'key' });
-      store.createIndex('expiresAt', 'expiresAt');
-      store.createIndex('lastAccess', 'lastAccess');
-    };
-    req.onsuccess = () => res(req.result);
-    req.onerror = () => rej(req.error);
-  });
-}
-
-async function idbGet(key) {
-  const db = await openDB();
-  return new Promise((res, rej) => {
-    const tx = db.transaction('texts', 'readonly');
-    const req = tx.objectStore('texts').get(key);
-    req.onsuccess = () => res(req.result || null);
-    req.onerror = () => rej(req.error);
-  });
-}
-
-async function idbPut(rec) {
-  const db = await openDB();
-  return new Promise((res, rej) => {
-    const tx = db.transaction('texts', 'readwrite');
-    tx.objectStore('texts').put(rec);
-    tx.oncomplete = () => res();
-    tx.onerror = () => rej(tx.error);
-  });
-}
-
-// --- Public helpers (STRING IN / STRING OUT) ---
-
-// Build a cache key from prompt + optional model/options tag
-async function buildKey({ prompt, tag = '' }) {
-  const composite = `${tag}::${prompt}`;
-  return sha256Hex(composite);
-}
-
-// Get cached string (returns string or null)
-async function cacheGetString(key) {
-  const row = await idbGet(key);
-  const now = Date.now();
-  if (row && (!row.expiresAt || row.expiresAt > now)) {
-    row.lastAccess = now;
-    idbPut(row).catch(()=>{});
-    return row.text; // string
-  }
-  return null;
-}
-
-// Put string into cache
-async function cachePutString(key, text, { ttlMs = 0 } = {}) {
-  const now = Date.now();
-  const rec = {
-    key,
-    text,                 // string payload
-    createdAt: now,
-    lastAccess: now,
-    expiresAt: ttlMs > 0 ? now + ttlMs : 0
-  };
-  await idbPut(rec);
-  return rec;
 }
 
 /* global JSZip */
@@ -197,209 +123,6 @@ function buildUserData(data) {
   });
 
   return userData;
-}
-
-function constructFillPrompt(params, userRequest) {
-  return `
-You are given:
-1) An analyzed JSON object describing forms and fields (from a previous step) in the following line:
-analyzedJson: ${JSON.stringify(params.analyzedJson)}
-
-2) userData: a structured, multi-source object with an array "sources", each containing:
-   - sourceType (clipboard|upload|history|persistent|opened tab|other), and data (arbitrary text/JSON). the data is in the following line:
-userData: ${JSON.stringify(params.userData)}
-
-3) userRequest: A conversational sentence or question written by the user. Treat userRequest as a chat-style message expressing what the user wants to say. Use this to guide your filling decisions. the userRequest is in the following line:
-userRequest: ${userRequest}
-
-Your task:
-For each field in the analyzed JSON object, add "fillValue" according to the provided user data. Output JSON only, no explanations.
-
-Filling rules:
-- Decompose data when needed. Examples:
-  - "John Doe" → Given Name: "John", Family Name: "Doe".
-  - "12/25" or "2025-12" → Expiry Month: "12", Expiry Year: "25" (2-digit) or "2025" (4-digit if the site’s pattern clearly requires it).
-  - Address strings → split into Address Line(s), City, State/Province/Region, Postal Code, Country when possible.
-- Normalize where obvious (trim spaces, standard email/phone formats if clearly derivable). Do NOT change semantics.
-- If multiple candidate values exist, choose the most precise/semantically correct for the field type.
-- If there is no relevant information that matches or can be derived, set "fillValue" to "" (empty string).
-- Do NOT add or remove fields; preserve structure, order, and all existing keys. Only add "fillValue" to each field object.
-- You MAY infer the filling value from the provided data. For example, an address string without country code, you can derive the country code from the address and fill the country field if exists. The filled value should follow the language of the inferred source.
-
-Notes:
-- Prefer explicit matches (labels, names, surrounding context if provided in analysis). If ambiguous, leave "fillValue" = "".
-- Do NOT hallucinate values (e.g., do not generate a phone number).
-- Keep all "dataMozAutofillInspectId" values unchanged.
-- The language of output data should be based on the language of the user data.
-
-Output format (JSON only):
-{
-  "forms": [
-    {
-      "formType": "<copied from input>",
-      "fields": [
-        {
-          "fieldType": "<copied from input>",
-          "requirement": "<copied from input>",
-          "dataMozAutofillInspectId": "<copied from input>",
-          "fillValue": "<derived string or empty string>"
-          "fillSource": "<sourceType from userData.sources>"
-        }
-      ]
-    }
-  ]
-}
-`;
-}
-
-function constructAnalyzePrompt(params) {
-  return `You are provided with a webpage's HTML markup. Please analyze the page to identify any forms, their types, and the fillable fields within them.
-1. Identify Forms:
-   Count the number of forms on the page and determine the type of each form (e.g., Address, Credit Card, Job Application, etc.).
-2. Extract Provided Data:
-   Extract relevant values from the provided data, for example:
-     - If the provided data represents a date (e.g., expiry data="12/25"), try to autofill fields such as expiry month with 12 and expiry year with 25.
-     - If the data represents a name, email, or phone number, try to autofill relevant fields that match those categories.
-     - If the data is in a structured format (e.g., address="123 Main St"), map the appropriate parts of the address (e.g., street name, city, zip code) to the corresponding fields in the form.
-3. Identify Fields:
-   For each form, list all the input, textarea, select, and div with contenteditable attribute fields that have "data-moz-autofill-inspect-id" attribute, if the attribute doesn't exist, omit the field. For each field:
-   - Classify the field (e.g., Name, Email, Phone Number, Date of Birth, etc.) based on the content.
-   - If the field type is unknown, label it as Unknown.
-   - For each field, collect requirement description by looking at user-visible instructions (label, placeholder, aria text, nearby hints/help/error/legend). Requirement refers to format or size restriction for the field, not the field type. Do not include signals from HTML attribute like "required", "pattern", "maxlength", etc.
-
-4. Output Format:
-Provide the result in the following JSON format:
-{
-  "forms": [
-    {
-      "formType": "A short description of the form type, e.g., 'Address', 'Credit Card', 'Passport', 'Job Application', etc.",
-      "formDescription": "A short description for the purpose of the form, e.q, 'Sign up for a newsletter', 'shiping address', 'payment', etc. Dont' include what fields are collected'. If unclear, use an empty string.",
-      "fields": [
-        {
-          "fieldType": "Credit Card",
-          "requirement": "", // from "requirement" attribute
-          "dataMozAutofillInspectId": "70D98D88-AC16-4293-80F3-511BE73AF7D1", // from "data-moz-autofill-inspect-id" attribute
-        },
-        {
-          "fieldType": "Expiry Date",
-          "requirement": ["mm/yy"], // from "requirement" attribute
-          "dataMozAutofillInspectId": "A35DDAA3-DD02-46AA-A783-66C49238EDCF",
-        },
-      ]
-    }
-  ]
-}
-
-Provided Information:
-  - HTML markup of the webpage: ${params.pageMarkup}
-`;
-}
-
-function constructSubmitPrompt(params) {
-  return `You are provided with information related to a form user submitted . Please analyze the data and return a json object.
-1. Input Data contains markup of the form users submitted. value filled by the user is in 'value', 'checked', or 'selected' attribute
-
-2. Output Format:
-Provide the result in the following JSON format:
-{
-  "forms": [
-    {
-      "formType": "A short description of the form type, e.g., 'Address', 'Credit Card', 'Passport', 'Job Application', etc.",
-      "formDescription": "A short description of the intention of this form, e.g. 'Book a flight to Berlin', 'Book a snowboarding course for John Doe', 'Sign-up a news letter form', etc.",
-      "fields": [
-        {
-          "fieldType": "Credit Card",
-          "value": "", // User filled value
-        },
-        {
-          "fieldType": "Expiry Date",
-          "value": "", // User filled value
-        },
-      ]
-    }
-  ]
-}
-
-Provided Information:
-  - HTML markup of the form: ${params.markup}
-`;
-}
-
-function constructTranslateFillPrompt(params, targetLanguage) {
-  return `
-You are given an analyzed JSON object describing forms and fields in the following line:
-analyzedJson: ${JSON.stringify(params)}
-
-Your task is to translate the 'fillValue' fields into ${targetLanguage}.
-The output format should be the same JSON structure, but with 'fillValue' fields translated.
-`;
-}
-
-let conversationHistory = [
-  {
-    "role": 'system',
-    "content": `You are a field autofill assistant. Follow the user instructions exactly.
-    Return output as JSON only. No explanations, no extra text, no Markdown. If a value is unknown, use an empty string (""). Do not echo or summarize the HTML. The response should be a valid JSON object`
-    //"content": `You are a field autofill assistant. Follow the user instructions exactly.
-    //Return output as JSON only and the explanations why a field is filled or not filled`
-  }
-];
-
-async function getOpenAIResponse(prompt) {
-  try {
-    //const { openai_api_key, openai_ai_model } = await browser.storage.local.get(
-      //[LocalStorageKeys.OPENAI_API_KEY, LocalStorageKeys.OPENAI_AI_MODEL]
-    //)
-    let openai_ai_model;
-    const model = openai_ai_model || 'gpt-4o';
-    prompt = prompt || 'What is the capital of France?';
-
-    const tag = model;
-    const key = await buildKey({ prompt, tag });
-    let content = await cacheGetString(key);
-
-    if (!content) {
-      const openai_api_key = "REDACTED_OPENAI_KEY";
-      console.log("[Dimi]send completion request to OpenAI >>\n");
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${openai_api_key || ''}`,
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            {
-              role: 'system',
-              content: `${conversationHistory[0].content}`
-            },
-            { role: 'user', content: prompt },
-          ],
-          temperature: 0.7,
-        }),
-      })
-      console.log("[Dimi]send completion request to OpenAI <<\n");
-
-      const data = await response.json()
-      content = data.choices[0].message.content
-      console.log("[Dimi]getOPenAIResponse usage is " + JSON.stringify(data.usage) + "\n");
-
-      const ttlMs = Number(60 * 60 * 1000); // default 1h
-      await cachePutString(key, content, { ttlMs });
-    } else {
-      console.log("[Dimi]getOPenAIResponse cache hit\n");
-    }
-
-    content = content.replace(/^`+|`+$/g, '');
-    content = content.replace(/^json|^`+|`+$/g, '');
-
-    console.log("[Dimi]getOPenAIResponse response is " + content + "\n");
-    return JSON.parse(content);
-  } catch (error) {
-    console.log("[Dimi]getOPenAIResponse error " + error + "\n");
-    console.error('Error fetching OpenAI response:', error)
-  }
 }
 
 /**
@@ -1124,18 +847,25 @@ class AutofillFeature {
 
 class AIModeFeature {
   static async #openDebugTabWithMarkup(pageMarkup) {
+    console.log("open debug tab with markup");
     const tab = await browser.tabs.create({ url: "about:blank", active: true });
+    await new Promise(resolve => setTimeout(resolve, 500)); // wait for tab to be created
 
-    await new Promise(resolve => {
-      function listener(tabId, changeInfo) {
-        if (tabId === tab.id && changeInfo.status === "complete") {
-          browser.tabs.onUpdated.removeListener(listener);
-          resolve();
+
+    console.log("open debug tab with markup status: " + tab.status);
+    if (tab.status !== "complete") {
+      await new Promise(resolve => {
+        function listener(tabId, changeInfo) {
+          if (tabId === tab.id && changeInfo.status === "complete") {
+            browser.tabs.onUpdated.removeListener(listener);
+            resolve();
+          }
         }
-      }
-      browser.tabs.onUpdated.addListener(listener);
-    });
+        browser.tabs.onUpdated.addListener(listener);
+      });
+    }
 
+    console.log("ex ecute script to set inner html >>");
     await browser.scripting.executeScript({
       target: { tabId: tab.id },
       func: htmlFragment => {
@@ -1144,6 +874,7 @@ class AIModeFeature {
       },
       args: [pageMarkup],
     });
+    console.log("ex ecute script to set inner html <<");
   }
 
   static async #setInspectId(tabId) {
@@ -1181,6 +912,7 @@ class AIModeFeature {
           isVisible: true,
           inspectId: field.dataMozAutofillInspectId,
           fieldName: field.fieldType,
+          type: field.type,
           requirement: field.requirement,
           formType: form.formType,
           formDescription: form.formDescription,
@@ -1196,241 +928,40 @@ class AIModeFeature {
     return fieldDetails;
   }
 
-  static async inspect(tabId, markup) {
+  static async inspect(tabId, targetId) {
     let content;
     try {
-      let pageMarkup = markup;
-      if (!markup) {
-        await AIModeFeature.#setInspectId(tabId);
-        await browser.scripting.executeScript({
-          target: { tabId },
-          func: () => {
-            let forms = Array.from(document.querySelectorAll('form'));
-            if (!forms.length) {
-              console.log("No Form");
-              forms = [document.documentElement];
-            }
-            return forms.map(form => {
-              if (!form.checkVisibility({
-                visibilityProperty: true,
-                  opacityProperty: true,
-                  contentVisibilityAuto: true,
-              })) {
-                console.log("This form is invisible");
-                return ''; // Skip invisible forms
-              }
+      await AIModeFeature.#setInspectId(tabId);
 
-              const clone = form.cloneNode(true);
-
-              const walker = document.createTreeWalker(clone, NodeFilter.SHOW_COMMENT);
-              const comments = [];
-              for (let n; (n = walker.nextNode()); ) {
-                comments.push(n);
-              }
-              comments.forEach(n => n.remove());
-
-              const mediaTags = ['img', 'picture', 'video', 'audio', 'svg', 'canvas', 'object', 'embed'];
-              const scriptTags = ["script", "noscript"];
-              const metaTags = ['meta'];
-              const styleTags = ["style", "link"];
-              clone.querySelectorAll([...mediaTags, ...metaTags, ...styleTags, ...scriptTags]
-                .join(','))
-                .forEach(n => n.remove());
-
-              const UNWRAP_TAGS = [
-                "em", "i", "b", "strong", "u", "small", "big",
-                "mark", "abbr", "cite", "dfn", "s", "strike", "tt",
-                "q", "var", "samp", "kbd", "bdi", "bdo", "font"
-              ];
-              UNWRAP_TAGS.forEach(tag => {
-                clone.querySelectorAll(tag).forEach(el => {
-                  const fragment = document.createDocumentFragment();
-                  while (el.firstChild) fragment.appendChild(el.firstChild);
-                  el.replaceWith(fragment);
-                });
-              });
-
-              const layoutTags = ['div', 'span'];
-
-              // Remove whitespace-only text nodes inside layout containers (div/span).
-              // This is slightly aggressive but safe for layout-only elements.
-              // It reduces noise and helps wrapper-flattening logic.
-              clone.querySelectorAll(layoutTags.join(",")).forEach(el => {
-                Array.from(el.childNodes).forEach(node => {
-                  if (
-                    node.nodeType === Node.TEXT_NODE &&
-                    !node.textContent.trim() // text is only whitespace
-                  ) {
-                    node.remove();
-                  }
-                });
-              });
-
-              // Remove empty layout containers (no text, no children, no contenteditable)
-              let removed;
-              do {
-                removed = false;
-                clone.querySelectorAll(layoutTags.join(',')).forEach(el => {
-                  if (!el.textContent &&
-                      el.children.length === 0 &&
-                      !el.hasAttribute("contenteditable")) {
-                    el.remove();
-                    removed = true;
-                  }
-                });
-              } while (removed);
-
-              // We should use attribute that we want to keep instead
-              const KEEP_ATTRS = new Set([
-                "id","name","type","autocomplete","inputmode","required","pattern",
-                "minlength","maxlength","min","max","step","placeholder","title",
-                "aria-label","aria-labelledby","aria-describedby", "data-moz-autofill-inspect-id", "contenteditable"]);
-
-              [clone, ...clone.querySelectorAll('*')].forEach(el => {
-                for (const attr of Array.from(el.attributes)) {
-                  const name = attr.name.toLowerCase();
-                  //const isData = name.startsWith('data-');
-                  //if (KEEP_ATTRS.has(name) || isData) {
-                  if (KEEP_ATTRS.has(name)) {
-                    continue;
-                  }
-                  el.removeAttribute(attr.name);
-                }
-              });
-
-              let changed;
-              do {
-                changed = false;
-
-                clone.querySelectorAll(layoutTags.join(",")).forEach(el => {
-                  const parent = el.parentNode;
-                  if (!parent) {
-                    return;
-                  }
-
-                  // Ignore whitespace-only text nodes inside this container
-                  const meaningfulChildren = Array.from(el.childNodes).filter(node => {
-                    return !(
-                      node.nodeType === Node.TEXT_NODE &&
-                      !node.textContent.trim()
-                    );
-                  });
-
-                  const child = meaningfulChildren.length === 1 ? meaningfulChildren[0] : null;
-
-                  // ────────────────────────────────────────────────
-                  // RULE 1 — same-tag pure wrapper flatten
-                  // <span><span>text</span></span> → <span>text</span>
-                  // ────────────────────────────────────────────────
-                  if (
-                    child &&
-                    el.attributes.length === 0 &&
-                    child.tagName === el.tagName &&
-                    child.attributes.length === 0
-                  ) {
-                    while (child.firstChild) {
-                      el.appendChild(child.firstChild);
-                    }
-                    child.remove();
-                    changed = true;
-                    return;
-                  }
-
-                  // ────────────────────────────────────────────────
-                  // RULE 2 — parent pure wrapper, child has attributes OR different tag
-                  // <span><span id="label">Text</span></span> → <span id="label">Text</span>
-                  // <div><span id="label">…</span></div> → <span id="label">…</span>
-                  // ────────────────────────────────────────────────
-                  if (
-                    child &&
-                    el.attributes.length === 0 &&
-                    meaningfulChildren.length === 1
-                  ) {
-                    el.replaceWith(child);
-                    changed = true;
-                    return;
-                  }
-
-                  // ────────────────────────────────────────────────
-                  // RULE 3 — unwrap pure container with no meaningful siblings
-                  // <form>
-                  //   <div>   ← pure container, only child → unwrap
-                  //     <span>...</span>
-                  //   </div>
-                  // </form>
-                  // ────────────────────────────────────────────────
-                  if (el.attributes.length === 0) {
-                    // Count meaningful siblings in parent
-                    const meaningfulSiblings = Array.from(parent.childNodes).filter(node => {
-                      if (node === el) return false;
-                      if (
-                        node.nodeType === Node.TEXT_NODE &&
-                        !node.textContent.trim()
-                      ) return false;
-                      return true;
-                    });
-
-                    // no sibling → unwrap
-                    if (meaningfulSiblings.length === 0) {
-                      const frag = document.createDocumentFragment();
-                      while (el.firstChild) {
-                        frag.appendChild(el.firstChild);
-                      }
-                      el.replaceWith(frag);
-                      changed = true;
-                      return;
-                    }
-                  }
-                });
-
-              } while (changed);
-
-              // 7) Generic empty-element cleaner (for a/ul/li/section/header/etc.)
-              const NEVER_AUTO_REMOVE_TAGS = new Set([
-                "form", "label", "input", "textarea", "select", "option", "button", "fieldset",
-                "legend", "table", "tbody", "thead", "tfoot", "tr", "th", "td", "datalist",
-              ]);
-
-              function hasMeaningfulChildren(el) {
-                return Array.from(el.childNodes).some(node => {
-                  if (node.nodeType === Node.TEXT_NODE) {
-                    return !!node.textContent.trim();
-                  }
-                  if (node.nodeType === Node.ELEMENT_NODE) {
-                    return true;
-                  }
-                  return false;
-                });
-              }
-
-              clone.querySelectorAll("*").forEach(el => {
-                const tag = el.tagName.toLowerCase();
-                if (NEVER_AUTO_REMOVE_TAGS.has(tag)) {
-                  return;
-                }
-                if (!hasMeaningfulChildren(el)) {
-                  el.remove();
-                }
-              });
-
-              return clone.outerHTML;
-            }).join('\n');
-          },
-        })
-        .then((result) => {
-          pageMarkup = result[0].result;
-          pageMarkup = pageMarkup.replace(/>\s+</g, '><');
-        });
-      }
+      console.log("[Dimi]inject markupSimplifier.js to tab " + tabId + ">>\n");
+      await browser.scripting.executeScript({
+        target: { tabId },
+        files: ["./markupSimplifier.js"], // inject __simplifyMarkup
+      });
+      console.log("[Dimi]inject markupSimplifier.js to tab " + tabId + "<<\n");
+      const [{ result }] = await browser.scripting.executeScript({
+        target: { tabId },
+        func: (targetId) => {
+          const element = targetId
+            ? document.querySelector(`[data-moz-autofill-inspect-id="${targetId}"]`)
+            : document;
+          console.log("[Dimi]call __simplifyMarkup>>\n");
+          return window.__simplifyMarkup?.(element);
+        },
+        args: [targetId],
+      })
+      const pageMarkup = result;
 
       console.log("[Dimi]pageMarkup is " + pageMarkup + "\n");
 
-      await AIModeFeature.#openDebugTabWithMarkup(pageMarkup);
+      //await AIModeFeature.#openDebugTabWithMarkup(pageMarkup);
 
       notifyProgress(tabId, "AI processing...");
 
-      content = await getOpenAIResponse(constructAnalyzePrompt({pageMarkup}));
-      notifyProgress(tabId, "AI processing complete");
+      const start = performance.now();
+      content = await Prompt.getOpenAIResponse(Prompt.constructAnalyzePrompt({pageMarkup}));
+      const duration = performance.now() - start;
+      notifyProgress(tabId, "AI processing complete in " + (duration / 1000).toFixed(2) + " seconds");
 
       console.log("[Dimi]AI response content is " + JSON.stringify(content) + "\n");
       await browser.runtime.sendMessage({
@@ -1452,7 +983,7 @@ class AIModeFeature {
 
       const userData = buildUserData(data);
       console.log("[Dimi]userData is " + JSON.stringify(userData) + "\n");
-      content = await getOpenAIResponse(constructFillPrompt({
+      content = await Prompt.getOpenAIResponse(Prompt.constructFillPrompt({
         analyzedJson,
         userData,
       }, data.userInput));
@@ -1478,7 +1009,7 @@ class AIModeFeature {
   static async generateSubmittedHistory(data) {
     let content;
     try {
-      content = await getOpenAIResponse(constructSubmitPrompt(data));
+      content = await getOpenAIResponse(Prompt.constructSubmitPrompt(data));
       console.log("[Dimi]AI response content is " + JSON.stringify(content) + "\n");
       gFormHistory.push({
         url: data.url,
@@ -1615,7 +1146,7 @@ async function handleMessage(request, sender) {
       const { changes } = request;
       HighlightFeature.removeAllHighlightOverlay(tabId);
       if (request.aimode) {
-        const res = await AIModeFeature.inspect(tabId, request.markup);
+        const res = await AIModeFeature.inspect(tabId, request.targetId);
         console.log("[Dimi]inspect result is " + JSON.stringify(res) + "\n");
         return res;
       } else {
@@ -1817,6 +1348,7 @@ async function handleMessage(request, sender) {
       }
     }
     case "form-submitted": {
+      /* Disable for now because it causes too many requests to OpenAI
       const { url, time, markup } = request;
       console.log("[Dimi]url is " + url + "\n");
       console.log("[Dimi]time is " + time + "\n");
@@ -1825,6 +1357,7 @@ async function handleMessage(request, sender) {
       await AIModeFeature.generateSubmittedHistory({ url, time, markup });
       console.log("form submitted");
       await AIModeFeature.buildAutoCompleteEntries();
+      */
       break;
     }
     case "tab-changed": {
@@ -1833,7 +1366,7 @@ async function handleMessage(request, sender) {
     }
     case "translate": {
       console.log("transalte " + JSON.stringify(request.item));
-      const res = await getOpenAIResponse(constructTranslateFillPrompt(request.item, request.target));
+      const res = await Prompt.getOpenAIResponse(Prompt.constructTranslateFillPrompt(request.item, request.target));
       return res;
     }
   }

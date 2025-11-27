@@ -28,6 +28,7 @@
   "web_accessible_resources": [
     {
       "resources": [
+        "markupSimplifier.js",
         "libs/jszip.js",
         "libs/tesseract/*",
         "libs/tesseract/lang/*"

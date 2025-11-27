@@ -223,6 +223,7 @@ class AutofillInspector {
     { id: "col-section", text: "Section" },
     { id: "col-frame", text: "Frame" },
     { id: "col-fieldName", text: "FieldName" },
+    { id: "col-type", text: "Type" },
     { id: "col-reason", text: "Reason" },
     { id: "col-identifier", text: "Id/Name" },
     { id: "col-isVisible", text: "Visible" },
