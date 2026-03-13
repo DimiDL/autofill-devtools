@@ -28,11 +28,81 @@ async function runPdfJS(arrayBuffer) {
   return textContent;
 }
 
+console.log("[Dimi]background.js loaded");
+let gProfile;
+
+function createEmptyUserProfile() {
+  return {
+    "Personal Basics": {
+      "Title": "",
+      "Name": "",
+      "Birthdate": "",
+      "Gender": "",
+      "Weight and Height": "",
+      "Nationality & Citizenship": "",
+      "Marital Status": "",
+      "Number of Children": "",
+    },
+    "Family Members": {
+      "Relationship": "",
+      "Title": "",
+      "Name": "",
+      "Birthdate": "",
+      "Gender": "",
+      "Weight and Height": "",
+      "Nationality & Citizenship": "",
+      "Marital Status": "",
+      "Number of Children": "",
+    },
+    "Communication & Contact Style": {
+      "Primary Email": "",
+      "Other Emails": [""],
+      "Mobile Phone": "",
+      "Work Phone": "",
+    },
+    "Location & Mobility": {
+      "Home Address": "",
+      "Work Address": "",
+    },
+    "Government IDs": {
+      "ID": "",
+    },
+    "Plans & Upcoming Activities": {
+      "Activity Type": "",
+      "formDescription": "",
+      "Destination/Location": "",
+      "Start Date": "",
+      "End Date": "",
+      "Participants": "",
+    },
+    "Shopping & Consumer Preferences": {},
+    "Behavioral & Preference Patterns": {}
+  };
+}
+
+async function saveProfile(profile) {
+  gProfile = profile;
+  console.log("[Dimi]save profile: " + JSON.stringify(gProfile));
+  await browser.storage.local.set({ userProfile: profile });
+}
+
+async function loadProfile() {
+  console.log("[Dimi]load profile: " + JSON.stringify(gProfile));
+  if (!gProfile) {
+    const { profile } = await browser.storage.local.get("userProfile");
+    console.log("[Dimi]get profile???");
+    gProfile = profile || createEmptyUserProfile();
+  }
+  return gProfile;
+}
+
 /* global JSZip */
 let gCopiedTextArray = [];
 let gTabs = [];
 let gUploadedFileArray = [];
 let gFormHistory = [];
+
+
 
 function buildUserData(data) {
   const userData = { sources: [] };
@@ -767,7 +837,7 @@ class AutofillFeature {
     return await loadFile("data/test-credit-cards.json");
   }
 
-  static async #setInspectId(tabId) {
+  static async setInspectId(tabId) {
     const frames = await browser.webNavigation.getAllFrames({ tabId });
     await browser.scripting.executeScript({
       target: {
@@ -799,7 +869,7 @@ class AutofillFeature {
    */
   static async inspect(tabId, changes) {
     try {
-      await AutofillFeature.#setInspectId(tabId);
+      await AutofillFeature.setInspectId(tabId);
       const result = await browser.experiments.autofill.inspect(tabId, changes);
       await browser.runtime.sendMessage({
         msg: "inspect-complete",
@@ -877,7 +947,7 @@ class AIModeFeature {
     console.log("ex ecute script to set inner html <<");
   }
 
-  static async #setInspectId(tabId) {
+  static async setInspectId(tabId) {
     const frames = await browser.webNavigation.getAllFrames({ tabId });
     await browser.scripting.executeScript({
       target: {
@@ -885,11 +955,22 @@ class AIModeFeature {
         frameIds: [...frames.map((frame) => frame.frameId)],
       },
       func: () => {
+        const nodes = [document.documentElement, ...Array.from(document.querySelectorAll("form"))];
+        nodes.forEach((element, idx) => {
+          const INSPECT_ATTRIBUTE = "data-moz-autofill-inspect-id";
+          let uuid = element.getAttribute(INSPECT_ATTRIBUTE);
+          if (!uuid) {
+            element.setAttribute(INSPECT_ATTRIBUTE, `form-${String(idx)}`);
+          }
+        });
         document
           .querySelectorAll("input, select, iframe, textarea, div[contenteditable=\"true\"]")
           .forEach((element, idx) => {
             const INSPECT_ATTRIBUTE = "data-moz-autofill-inspect-id";
-            element.setAttribute(INSPECT_ATTRIBUTE, String(idx));
+            let uuid = element.getAttribute(INSPECT_ATTRIBUTE);
+            if (!uuid) {
+              element.setAttribute(INSPECT_ATTRIBUTE, String(idx));
+            }
           });
       },
     });
@@ -931,7 +1012,7 @@ class AIModeFeature {
   static async inspect(tabId, targetId) {
     let content;
     try {
-      await AIModeFeature.#setInspectId(tabId);
+      await AIModeFeature.setInspectId(tabId);
 
       console.log("[Dimi]inject markupSimplifier.js to tab " + tabId + ">>\n");
       await browser.scripting.executeScript({
@@ -1009,7 +1090,7 @@ class AIModeFeature {
   static async generateSubmittedHistory(data) {
     let content;
     try {
-      content = await getOpenAIResponse(Prompt.constructSubmitPrompt(data));
+      content = await Prompt.getOpenAIResponse(Prompt.constructSubmitPrompt(data));
       console.log("[Dimi]AI response content is " + JSON.stringify(content) + "\n");
       gFormHistory.push({
         url: data.url,
@@ -1020,6 +1101,18 @@ class AIModeFeature {
     }
   }
 
+  static async buildUserProfile(data) {
+    let content;
+    try {
+      const profile = await loadProfile();
+      console.log("[Dimi]Build User Profile with profile");
+      content = await Prompt.getOpenAIResponse(Prompt.constructGenerateProfilePrompt(profile, data));
+      console.log("[Dimi]AI response content is " + JSON.stringify(content) + "\n");
+      saveProfile(content);
+    } catch (error) {
+      console.log("[Dimi]Build User Profile failed with error " + error);
+    }
+  }
   static async queryTabs() {
     const results = [];
     const tabs = await browser.tabs.query(
@@ -1128,7 +1221,12 @@ class AIModeFeature {
           label: 'Analyze Form',
           type: 'action',
           subtype: 'analyze-form',
-        }
+        },
+        {
+          label: 'Show Profile',
+          type: 'action',
+          subtype: 'show-profile',
+        },
       ]
     };
   }
@@ -1358,6 +1456,26 @@ async function handleMessage(request, sender) {
       console.log("form submitted");
       await AIModeFeature.buildAutoCompleteEntries();
       */
+      const { url, time, markup, fillValue } = request;
+      console.log("[Dimi]simplified makrup is " + markup + "\n");
+
+      const content = await Prompt.getOpenAIResponse(Prompt.constructAnalyzePrompt({pageMarkup: markup}));
+      content.forms.forEach((form) => {
+        form.fields.forEach((field) => {
+          if (field.dataMozAutofillInspectId in fillValue) {
+            field.fillValue = fillValue[field.dataMozAutofillInspectId];
+          }
+        });
+      });
+
+      const events = [
+        {
+          eventType: "form-submitted",
+          eventSource: url,
+          data: content,
+        }
+      ];
+      AIModeFeature.buildUserProfile(events);
       break;
     }
     case "tab-changed": {
@@ -1368,6 +1486,17 @@ async function handleMessage(request, sender) {
       console.log("transalte " + JSON.stringify(request.item));
       const res = await Prompt.getOpenAIResponse(Prompt.constructTranslateFillPrompt(request.item, request.target));
       return res;
+    }
+    case "set-inspect-id": {
+      await AIModeFeature.setInspectId(tabId);
+      return true;
+    }
+    case "show-profile": {
+      const url = browser.runtime.getURL("./content/profile_viewer.html");
+      await browser.tabs.create({ url, active: true });
+    }
+    case "get-profile": {
+      return await loadProfile();
     }
   }
 }

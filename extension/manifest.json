@@ -11,7 +11,8 @@
     "scripting",
     "tabs",
     "webNavigation",
-    "clipboardRead"
+    "clipboardRead",
+    "storage"
   ],
 
   "browser_specific_settings": {
@@ -29,6 +30,7 @@
     {
       "resources": [
         "markupSimplifier.js",
+        "content/profile_viewer.html",
         "libs/jszip.js",
         "libs/tesseract/*",
         "libs/tesseract/lang/*"

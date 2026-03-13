@@ -41,6 +41,11 @@ async function idbPut(rec) {
   });
 }
 
+const LocalStorageKeys = {
+  OPENAI_API_KEY: 'openai_api_key',
+  OPENAI_AI_MODEL: 'openai_ai_model',
+};
+
 // --- Public helpers (STRING IN / STRING OUT) ---
 
 // Build a cache key from prompt + optional model/options tag
@@ -76,7 +81,7 @@ async function cachePutString(key, text, { ttlMs = 0 } = {}) {
 }
 
 export function constructGenerateProfilePrompt(currentProfile, newEvents) {
-  return `
+  const x = `
 You are a User Profile Engine with inference ability.
 Your task is to update a user’s long-term User Profile based on new user events AND the existing profile.
 
@@ -86,11 +91,11 @@ This User Profile is general-purpose (e.g., autofill, personalization, preferenc
 INPUT
 ====================================================
 
-1) currentProfile  
+1) currentProfile
 The previously constructed profile:
 ${JSON.stringify(currentProfile)}
 
-2) newEvents  
+2) newEvents
 A list of newly observed user actions, each with:
 - EventType
 - SourceURL
@@ -207,7 +212,10 @@ OUTPUT FORMAT
   "Plans & Upcoming Activities": { ... },
   "Behavioral & Preference Patterns": { ... }
 }
-  `
+  `;
+
+  console.log("[Dimi]constructGenerateProfilePrompt >>\n" + x + "\n");
+  return x;
 }
 
 export function constructFillPrompt(params, userRequest) {
@@ -253,6 +261,7 @@ Output format (JSON only):
   "forms": [
     {
       "formType": "<copied from input>",
+      "dataMozAutofillInspectId": "<copied from input>",
       "fields": [
         {
           "fieldType": "<copied from input>",
@@ -369,6 +378,7 @@ Return ONLY JSON with this structure:
     {
       "formType": "<string>",
       "formDescription": "<string>",
+      "dataMozAutofillInspectId": "<copied from input>",
       "fields": [
         {
           "fieldType": "<string>",
@@ -492,10 +502,10 @@ let conversationHistory = [
 
 export async function getOpenAIResponse(prompt) {
   try {
-    //const { openai_api_key, openai_ai_model } = await browser.storage.local.get(
-      //[LocalStorageKeys.OPENAI_API_KEY, LocalStorageKeys.OPENAI_AI_MODEL]
-    //)
-    let openai_ai_model;
+    const { openai_api_key, openai_ai_model } = await browser.storage.local.get(
+      [LocalStorageKeys.OPENAI_API_KEY, LocalStorageKeys.OPENAI_AI_MODEL]
+    )
+    //let openai_ai_model;
     const model = openai_ai_model || 'gpt-5.1'
     prompt = prompt || 'What is the capital of France?';
 
