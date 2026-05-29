@@ -31,9 +31,7 @@
       "resources": [
         "markupSimplifier.js",
         "content/profile_viewer.html",
-        "libs/jszip.js",
-        "libs/tesseract/*",
-        "libs/tesseract/lang/*"
+        "libs/jszip.js"
       ],
       "matches": ["<all_urls>"]
     }
