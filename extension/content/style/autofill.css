@@ -304,6 +304,14 @@ body,
   border: 2px solid red;
 }
 
+.devtools-select {
+  color: var(--theme-body-color);
+  background-color: var(--theme-toolbar-background);
+  border: 1px solid var(--theme-splitter-color);
+  border-radius: 2px;
+  margin-inline-start: 4px;
+}
+
 .api-config-dialog {
   color: var(--theme-body-color);
   background-color: var(--theme-body-background);
@@ -311,6 +319,12 @@ body,
   border-radius: 4px;
   padding: 16px;
   min-width: 320px;
+}
+
+.api-config-hint {
+  margin: 0 0 12px;
+  font-size: 0.9em;
+  opacity: 0.8;
 }
 
 .api-config-dialog::backdrop {

@@ -20,6 +20,14 @@
           AI Mode
         </label>
         <span class="devtools-separator"></span>
+        <label class="devtools-checkbox-label">Model
+          <select id="autofill-model-select" class="devtools-select">
+            <option value="gpt-4o-mini">gpt-4o-mini</option>
+            <option value="gpt-4o">gpt-4o</option>
+            <option value="gpt-4.1">gpt-4.1</option>
+          </select>
+        </label>
+        <span class="devtools-separator"></span>
         <label class="devtools-checkbox-label devtools-cache-checkbox">
           <input id="autofill-show-invisible-button" type="checkbox" class="devtools-checkbox"/>
           Show Invisible
@@ -88,11 +96,7 @@
           <input id="api-config-key" type="password" autocomplete="off" spellcheck="false"
                  placeholder="sk-..." />
         </label>
-        <label class="api-config-field">
-          <span>Model <em>(optional)</em></span>
-          <input id="api-config-model" type="text" autocomplete="off" spellcheck="false"
-                 placeholder="gpt-5.1" />
-        </label>
+        <p class="api-config-hint">Choose the model from the "Model" dropdown in the toolbar.</p>
         <p id="api-config-status" class="api-config-status" hidden></p>
         <div class="api-config-actions">
           <button id="api-config-cancel" type="button" class="devtools-button">Cancel</button>

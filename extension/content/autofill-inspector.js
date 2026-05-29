@@ -268,6 +268,22 @@ class AutofillInspector {
         document.getElementById("api-config-dialog").close(),
       );
 
+    // Wire up the model selector (persists the chosen OpenAI model).
+    const modelSelect = document.getElementById("autofill-model-select");
+    browser.storage.local
+      .get(LocalStorageKeys.OPENAI_AI_MODEL)
+      .then((stored) => {
+        const model = stored[LocalStorageKeys.OPENAI_AI_MODEL];
+        if (model) {
+          modelSelect.value = model;
+        }
+      });
+    modelSelect.addEventListener("change", () => {
+      browser.storage.local.set({
+        [LocalStorageKeys.OPENAI_AI_MODEL]: modelSelect.value,
+      });
+    });
+
     // Setup inspect result table
     const headerRow = document.getElementById("form-analysis-head-row");
     headerRow.append(
@@ -485,13 +501,10 @@ class AutofillInspector {
   async onConfigureApiKey() {
     const stored = await browser.storage.local.get([
       LocalStorageKeys.OPENAI_API_KEY,
-      LocalStorageKeys.OPENAI_AI_MODEL,
     ]);
 
     document.getElementById("api-config-key").value =
       stored[LocalStorageKeys.OPENAI_API_KEY] || "";
-    document.getElementById("api-config-model").value =
-      stored[LocalStorageKeys.OPENAI_AI_MODEL] || "";
 
     const status = document.getElementById("api-config-status");
     status.hidden = true;
@@ -508,7 +521,6 @@ class AutofillInspector {
     event.preventDefault();
 
     const key = document.getElementById("api-config-key").value.trim();
-    const model = document.getElementById("api-config-model").value.trim();
     const status = document.getElementById("api-config-status");
 
     if (!key) {
@@ -519,7 +531,6 @@ class AutofillInspector {
 
     await browser.storage.local.set({
       [LocalStorageKeys.OPENAI_API_KEY]: key,
-      [LocalStorageKeys.OPENAI_AI_MODEL]: model,
     });
 
     document.getElementById("api-config-dialog").close();
