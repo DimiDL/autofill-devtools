@@ -193,7 +193,6 @@ class AutofillInspector {
     ["autofill-download-button", () => this.onDownloadPage()],
     ["autofill-edit-field-button", (event) => this.onEditFields(event)],
     ["autofill-generate-test-button", () => this.onGenerateReport()],
-    ["autofill-ai-mode-open-tab-button", () => this.onAIModeQueryTabs()],
   ];
 
   #checkboxChangeHandlers = [
@@ -202,8 +201,6 @@ class AutofillInspector {
     ["autofill-show-unknown-button", () => this.onFilterFields()],
     ["autofill-add-address-button", () => this.onAddOrRemoveTestRecord()],
     ["autofill-add-credit-card-button", () => this.onAddOrRemoveTestRecord()],
-    ["autofill-ai-mode-upload-button", () => this.onAIModeUploadFile(event)],
-    ["autofill-ai-mode-clipboard-checkbox", () => this.onAIModeClipboard()],
   ];
 
   #menuItemClickHandlers = [
@@ -329,15 +326,6 @@ class AutofillInspector {
         this.#updateProgress(request.progress);
         break;
       }
-      case "query-tabs-complete": {
-        this.#onAIModeOpenTabResult(request.results);
-        break;
-      }
-      case "ai-response-complete": {
-        const content = request.content;
-        document.getElementById("text-output").textContent = content;
-        dump("[Dimi]inspector see " + content + "\n");
-      }
     }
   }
 
@@ -355,32 +343,6 @@ class AutofillInspector {
       changes: Array.from(this.#updateFieldDetailByInspectId.values()),
       aimode,
     });
-  }
-
-  async generateFill() {
-    const files = [];
-    this.#filelist.filter(file => file.checkbox.checked).forEach((file) => {
-      files.push({type: file.type, text: file.result});
-    });
-
-    let clipboardText;
-    if (document.getElementById("autofill-ai-mode-clipboard-checkbox").checked) {
-      clipboardText = await navigator.clipboard.readText();
-      console.log("Clipboard content:", clipboardText);
-    }
-
-    // Dimi
-    let tabData;
-    for (const tab of this.#tablist) {
-      if (tab.checkbox.checked) {
-        tabData = {
-          title: tab.title,
-          url: tab.url,
-          innerText: tab.innerText,
-        }
-        break;
-      }
-    }
   }
 
   /**
@@ -565,17 +527,8 @@ class AutofillInspector {
 
   onAIModeEnable() {
     const checked = document.getElementById("autofill-enable-ai-mode-button").checked;
-    const aiModePanel = document.getElementById("ai-mode-panel");
     const panel = document.querySelector('.field-list-container');
-    if (checked) {
-      aiModePanel.style.display = "block";
-      panel.setAttribute('data-mode', "ai");
-      //inspectPanel.style.display = "none";
-    } else {
-      aiModePanel.style.display = "none";
-      panel.setAttribute('data-mode', "normal");
-      //inspectPanel.style.display = "block";
-    }
+    panel.setAttribute('data-mode', checked ? "ai" : "normal");
   }
 
   onFilterFields() {
@@ -590,185 +543,6 @@ class AutofillInspector {
     });
   }
 
-  #addItemToList(obj) {
-    const listContainer = document.getElementById("tab-list-container");
-
-    // Create a list item
-    const listItem = document.createElement("li");
-
-    // Create checkbox element
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.id = `item-checkbox-${obj.title}`;
-    checkbox.classList.add("item-checkbox");
-
-    // Create title element
-    const title = document.createElement("span");
-    title.classList.add("item-title");
-    title.textContent = obj.title;
-    title.title = obj.innerText || ''
-
-    // Create URL element
-    const url = document.createElement("a");
-    url.classList.add("item-url");
-    url.href = obj.url;
-    url.title = obj.title;
-    url.textContent = `(${obj.url})`;
-    url.target = "_blank"; // Open link in a new tab
-
-    // Append checkbox, title, and URL to list item
-    const label = document.createElement("label");
-    label.setAttribute("for", checkbox.id);
-
-    // Append elements to list item
-    listItem.appendChild(checkbox);
-    listItem.appendChild(label);
-    listItem.appendChild(title);
-    listItem.appendChild(url);
-
-    // Append list item to list container
-    listContainer.appendChild(listItem);
-    return checkbox;
-  }
-
-  #filelist = [];
-  #tablist = [];
-
-  #addFileToList(file, result) {
-    const listContainer = document.getElementById("file-list-container");
-
-    // Create a list item
-    const listItem = document.createElement("li");
-
-    // Create checkbox element
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.id = `file-checkbox-${file.name}`;
-    checkbox.classList.add("file-checkbox");
-
-    // Create file name element
-    const fileName = document.createElement("span");
-    fileName.classList.add("file-item");
-    fileName.textContent = file.name;
-
-    // Append checkbox and file name to list item
-    const label = document.createElement("label");
-    label.setAttribute("for", checkbox.id);
-
-    // Append elements to list item
-    listItem.appendChild(checkbox);
-    listItem.appendChild(label);
-    listItem.appendChild(fileName);
-
-    // Append list item to file list container
-    listContainer.appendChild(listItem);
-
-    return checkbox;
-  }
-
-  onAIModeQueryTabs() {
-    const listContainer = document.getElementById("tab-list-container");
-    listContainer.innerText = ""; // Clear the list before querying
-    sendMessage("queryTabs");
-  }
-
-  #onAIModeOpenTabResult(resuts) {
-    this.#tablist = [];
-    resuts.forEach((tab) => {
-      const data = {
-        title: tab.title,
-        url: tab.url,
-        innerText: tab.innerText,
-      };
-      const checkbox = this.#addItemToList(data);
-      this.#tablist.push({...data, checkbox});
-    });
-  }
-
-  onAIModeUploadFile(event) {
-    const file = event.target.files[0]; // Get the selected file
-
-    if (!file) {
-      alert("Please select a file.");
-      return;
-    }
-
-    this.#updateProgress("Reading file: 0%")
-
-    // Create a FileReader instance
-    const reader = new FileReader();
-
-    // Handle progress event during file reading
-    reader.onprogress = (event) => {
-      if (event.lengthComputable) {
-        const percent = (event.loaded / event.total) * 100;
-        this.#updateProgress(`Reading file: ${percent}%`);
-      }
-    };
-
-    // When file reading is completed
-    reader.onloadend = async (e) => {
-      if (!file) {
-        return;
-      }
-      if (file.type === 'application/pdf') {
-        pdfjsLib.GlobalWorkerOptions.workerSrc = "./libs/pdf.worker.mjs";
-
-        const arrayBuffer = e.target.result;
-        const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
-
-        let textContent = '';
-        loadingTask.promise.then((pdf) => {
-          const totalPages = pdf.numPages;
-
-          let pagePromises = [];
-          for (let i = 1; i <= totalPages; i++) {
-            pagePromises.push(pdf.getPage(i).then(page => {
-              return page.getTextContent().then(text => {
-                text.items.forEach(item => {
-                  textContent += item.str + ' ';
-                });
-              });
-            }));
-          }
-
-          Promise.all(pagePromises).then(() => {
-            console.log('Text extracted:', textContent);
-
-            // Add the file to the list with checkbox and file name
-            const checkbox = this.#addFileToList(file, textContent);
-
-            this.#filelist.push({
-              checkbox,
-              textContent
-            });
-
-            this.#updateProgress("File loaded successfully: " + file.name);
-          });
-        }, function(error) {
-          this.#updateProgress("Error loading PDF: " + error.message);
-        });
-      }
-    };
-
-    // Handle file reading errors
-    reader.onerror = () =>{
-      this.#updateProgress(`Error reading file: ${reader.error.message}`);
-    };
-
-    // Read the file as Data URL (for images or other files)
-    reader.readAsArrayBuffer(file);
-    //reader.readAsDataURL(file);
-  }
-
-  async onAIModeClipboard() {
-    const element = document.getElementById("autofill-ai-mode-clipboard-checkbox");
-    if (element.checked) {
-      const text = await navigator.clipboard.readText();
-      document.getElementById("autofill-ai-mode-clipboard-label").textContent =
-        `Clipboard Text:${text}`;
-    }
-  }
   /**
    * Private Functions
    */

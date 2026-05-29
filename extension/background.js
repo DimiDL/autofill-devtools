@@ -1338,54 +1338,6 @@ async function handleMessage(request, sender) {
       HighlightFeature.removeHighlightOverlay(tabId, type, fieldDetails);
       break;
     }
-    case "queryTabs": {
-      const results = [];
-      const tabs = await browser.tabs.query(
-        {
-          currentWindow: true,
-        }
-      );
-      for (const tab of tabs) {
-        const { id, title, url } = tab;
-
-        let innerText = "";
-        if (!url || !url.startsWith("http")) {
-          continue;
-        }
-
-        const [{ result }] = await browser.scripting.executeScript({
-          target: { tabId: id },
-          func: () => {
-            console.log("[Dimi]body is :" + document.body.innerText);
-            return document.body.innerText;
-          },
-          args: [{ maxLen: 200000 }]
-        });
-        innerText = result ?? "";
-        results.push({ id, title, url, innerText });
-
-        //console.log(`[Dimi]queryTabs: ${id} - ${title} - ${url} - ${innerText.slice(0, 1000)}`);
-      }
-
-      // TODO: get page const text = document.body.innerText;
-      // should we include iframe?
-      browser.runtime.sendMessage({
-        msg: "query-tabs-complete",
-        tabId,
-        results,
-      });
-      break;
-    }
-    case "ai-response": {
-      const { content } = request;
-      dump("[Dimi]background script reveice " + content + "\n");
-      browser.runtime.sendMessage({
-        msg: "ai-response-complete",
-        tabId,
-        content,
-      });
-      break;
-    }
     case "request-autocomplete-entries": {
       // Currently there is an issue when an opened tab is priviledged, it crashes
       if (!AIModeFeature.acData.version) {
