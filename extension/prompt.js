@@ -456,7 +456,88 @@ function stripJsonFences(text) {
     .trim();
 }
 
-export async function getOpenAIResponse(prompt) {
+// Wraps reader.read() with an inactivity timeout; rejects if no new data
+// arrives within timeoutMs (detects stalled connections).
+function readChunkWithTimeout(reader, timeoutMs) {
+  let timeoutId;
+  const timeout = new Promise((_, reject) => {
+    timeoutId = setTimeout(
+      () => reject(new Error(`Stream stalled — no data for ${timeoutMs / 1000}s`)),
+      timeoutMs
+    );
+  });
+  return Promise.race([reader.read(), timeout]).finally(() => clearTimeout(timeoutId));
+}
+
+// Reads an SSE chat-completion stream, accumulating the message content and
+// reporting the running token count via onProgress(tokenCount, stallSeconds).
+async function readStream(response, onProgress) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let accumulated = "";
+  let tokenCount = 0;
+  let buffer = "";
+  let lastTokenCount = 0;
+  let stallSeconds = 0;
+
+  // Every 2s: if no new tokens arrived, grow the stall counter and notify.
+  const stallInterval = setInterval(() => {
+    if (tokenCount === lastTokenCount) {
+      stallSeconds += 2;
+      onProgress(tokenCount, stallSeconds);
+    } else {
+      lastTokenCount = tokenCount;
+      stallSeconds = 0;
+    }
+  }, 2000);
+
+  try {
+    while (true) {
+      const { done, value } = await readChunkWithTimeout(reader, 5000);
+      if (done) { break; }
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop(); // keep any incomplete trailing line
+
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) { continue; }
+        const payload = line.slice(6);
+        if (payload === "[DONE]") { continue; }
+        try {
+          const chunk = JSON.parse(payload);
+          const delta = chunk.choices?.[0]?.delta?.content;
+          if (delta) {
+            accumulated += delta;
+            tokenCount++;
+            if (tokenCount % 10 === 0) {
+              onProgress(tokenCount, 0);
+            }
+          }
+        } catch { /* malformed SSE chunk — skip */ }
+      }
+    }
+  } catch (e) {
+    reader.cancel().catch(() => {});
+    throw e;
+  } finally {
+    clearInterval(stallInterval);
+  }
+
+  onProgress(tokenCount, 0); // final exact total
+  return accumulated;
+}
+
+/**
+ * Sends `prompt` to OpenAI and returns the parsed JSON response.
+ *
+ * @param {string} prompt
+ * @param {object} [options]
+ * @param {(tokenCount: number, stallSeconds: number) => void} [options.onProgress]
+ *   When provided, the request is streamed and this is called with the running
+ *   token count so callers can show generation progress.
+ */
+export async function getOpenAIResponse(prompt, { onProgress } = {}) {
   try {
     if (!prompt) {
       throw new Error('getOpenAIResponse called without a prompt');
@@ -487,7 +568,11 @@ export async function getOpenAIResponse(prompt) {
       );
     }
 
+    const useStream = typeof onProgress === 'function';
+
     console.log("[Dimi]send completion request to OpenAI >>\n");
+    // The timeout only covers time-to-first-byte; once the response starts,
+    // readStream's per-chunk timeout guards against stalls.
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     let response;
@@ -506,6 +591,7 @@ export async function getOpenAIResponse(prompt) {
           ],
           temperature: 0,
           response_format: { type: 'json_object' },
+          ...(useStream ? { stream: true } : {}),
         }),
         signal: controller.signal,
       });
@@ -514,20 +600,29 @@ export async function getOpenAIResponse(prompt) {
     }
     console.log("[Dimi]send completion request to OpenAI <<\n");
 
-    const data = await response.json();
     if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
       throw new Error(
-        `OpenAI API error (${response.status}): ${data?.error?.message || 'unknown error'}`
+        `OpenAI API error (${response.status}): ${errData?.error?.message || 'unknown error'}`
       );
     }
 
-    const raw = data?.choices?.[0]?.message?.content;
-    if (!raw) {
-      throw new Error('OpenAI response did not contain any content');
+    let content;
+    if (useStream) {
+      const accumulated = await readStream(response, onProgress);
+      if (!accumulated) {
+        throw new Error('OpenAI stream returned no content');
+      }
+      content = stripJsonFences(accumulated);
+    } else {
+      const data = await response.json();
+      const raw = data?.choices?.[0]?.message?.content;
+      if (!raw) {
+        throw new Error('OpenAI response did not contain any content');
+      }
+      console.log("[Dimi]getOPenAIResponse usage is " + JSON.stringify(data.usage) + "\n");
+      content = stripJsonFences(raw);
     }
-    console.log("[Dimi]getOPenAIResponse usage is " + JSON.stringify(data.usage) + "\n");
-
-    const content = stripJsonFences(raw);
     console.log("[Dimi]getOPenAIResponse response is " + content + "\n");
 
     // Parse first so we never cache (and later re-serve) malformed JSON.

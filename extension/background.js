@@ -1044,7 +1044,16 @@ class AIModeFeature {
       notifyProgress(tabId, "AI processing...");
 
       const start = performance.now();
-      content = await Prompt.getOpenAIResponse(Prompt.constructAnalyzePrompt({pageMarkup}));
+      content = await Prompt.getOpenAIResponse(
+        Prompt.constructAnalyzePrompt({ pageMarkup }),
+        {
+          onProgress: (n, stall = 0) =>
+            notifyProgress(
+              tabId,
+              `AI processing... (${n} tokens)${stall ? `. Waiting: ${stall}s` : ""}`,
+            ),
+        },
+      );
       const duration = performance.now() - start;
       notifyProgress(tabId, "AI processing complete in " + (duration / 1000).toFixed(2) + " seconds");
 
@@ -1068,10 +1077,16 @@ class AIModeFeature {
 
       const userData = buildUserData(data);
       console.log("[Dimi]userData is " + JSON.stringify(userData) + "\n");
-      content = await Prompt.getOpenAIResponse(Prompt.constructFillPrompt({
-        analyzedJson,
-        userData,
-      }, data.userInput));
+      content = await Prompt.getOpenAIResponse(
+        Prompt.constructFillPrompt({ analyzedJson, userData }, data.userInput),
+        {
+          onProgress: (n, stall = 0) =>
+            notifyProgress(
+              tabId,
+              `AI processing... (${n} tokens)${stall ? `. Waiting: ${stall}s` : ""}`,
+            ),
+        },
+      );
       notifyProgress(tabId, "AI processing complete");
 
       console.log("[Dimi]AI response content is " + JSON.stringify(content) + "\n");
