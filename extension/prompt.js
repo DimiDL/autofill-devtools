@@ -514,13 +514,18 @@ export async function getOpenAIResponse(prompt) {
     let content = await cacheGetString(key);
 
     if (!content) {
-      const openai_api_key = "REDACTED_OPENAI_KEY";
+      if (!openai_api_key) {
+        throw new Error(
+          'OpenAI API key is not configured. Open the Autofill devtools panel, ' +
+            'click the Setting button, and choose "Configure API Key" to set it.'
+        );
+      }
       console.log("[Dimi]send completion request to OpenAI >>\n");
       const response = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${openai_api_key || ''}`,
+          Authorization: `Bearer ${openai_api_key}`,
         },
         body: JSON.stringify({
           model,

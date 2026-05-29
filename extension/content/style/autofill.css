@@ -344,3 +344,51 @@ body,
   background-color: #f4f4f4;
   overflow-y: auto;
 }
+
+.api-config-dialog {
+  color: var(--theme-body-color);
+  background-color: var(--theme-body-background);
+  border: 1px solid var(--theme-splitter-color);
+  border-radius: 4px;
+  padding: 16px;
+  min-width: 320px;
+}
+
+.api-config-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.api-config-title {
+  margin: 0 0 12px;
+  font-size: 1.1em;
+}
+
+.api-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.api-config-field input {
+  color: var(--theme-body-color);
+  background-color: var(--theme-toolbar-background);
+  border: 1px solid var(--theme-splitter-color);
+  border-radius: 2px;
+  padding: 4px 6px;
+}
+
+.api-config-status {
+  margin: 0 0 12px;
+  color: var(--item-invisible-color);
+}
+
+.api-config-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.api-config-actions .devtools-button {
+  padding: 4px 12px;
+}

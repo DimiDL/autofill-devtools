@@ -154,6 +154,13 @@ function sendMessage(msg, request) {
   });
 }
 
+// Keys used in browser.storage.local. These must match the keys read by
+// prompt.js (LocalStorageKeys) in the background script.
+const LocalStorageKeys = {
+  OPENAI_API_KEY: "openai_api_key",
+  OPENAI_AI_MODEL: "openai_ai_model",
+};
+
 class AutofillInspector {
   /**
    * Map that stores field names manually updated by their inspection IDs.
@@ -213,6 +220,7 @@ class AutofillInspector {
       "menuitem-download-iframe",
       (event) => this.onSelectIncludeIframeWhenDownload(event.target),
     ],
+    ["menuitem-configure-api", () => this.onConfigureApiKey()],
   ];
 
   /**
@@ -257,6 +265,16 @@ class AutofillInspector {
 
     const setting = document.getElementById("autofill-setting-button");
     addEventListeners(setting.shadowRoot, this.#menuItemClickHandlers, "click");
+
+    // Wire up the API configuration dialog.
+    document
+      .getElementById("api-config-form")
+      .addEventListener("submit", (event) => this.onSaveApiConfig(event));
+    document
+      .getElementById("api-config-cancel")
+      .addEventListener("click", () =>
+        document.getElementById("api-config-dialog").close(),
+      );
 
     // Setup inspect result table
     const headerRow = document.getElementById("form-analysis-head-row");
@@ -501,6 +519,53 @@ class AutofillInspector {
     } else {
       target.classList.remove("menuitem-selected");
     }
+  }
+
+  /**
+   * Opens the API configuration dialog, pre-filling the current values
+   * stored in browser.storage.local.
+   */
+  async onConfigureApiKey() {
+    const stored = await browser.storage.local.get([
+      LocalStorageKeys.OPENAI_API_KEY,
+      LocalStorageKeys.OPENAI_AI_MODEL,
+    ]);
+
+    document.getElementById("api-config-key").value =
+      stored[LocalStorageKeys.OPENAI_API_KEY] || "";
+    document.getElementById("api-config-model").value =
+      stored[LocalStorageKeys.OPENAI_AI_MODEL] || "";
+
+    const status = document.getElementById("api-config-status");
+    status.hidden = true;
+    status.textContent = "";
+
+    document.getElementById("api-config-dialog").showModal();
+  }
+
+  /**
+   * Persists the API key and model from the dialog into
+   * browser.storage.local, where prompt.js reads them.
+   */
+  async onSaveApiConfig(event) {
+    event.preventDefault();
+
+    const key = document.getElementById("api-config-key").value.trim();
+    const model = document.getElementById("api-config-model").value.trim();
+    const status = document.getElementById("api-config-status");
+
+    if (!key) {
+      status.textContent = "API key cannot be empty.";
+      status.hidden = false;
+      return;
+    }
+
+    await browser.storage.local.set({
+      [LocalStorageKeys.OPENAI_API_KEY]: key,
+      [LocalStorageKeys.OPENAI_AI_MODEL]: model,
+    });
+
+    document.getElementById("api-config-dialog").close();
   }
 
   onAIModeEnable() {
