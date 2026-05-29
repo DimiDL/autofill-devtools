@@ -1237,16 +1237,17 @@ class AIModeFeature {
           type: 'action',
           subtype: 'analyze-page',
         },
-        {
-          label: 'Analyze Form',
-          type: 'action',
-          subtype: 'analyze-form',
-        },
-        {
-          label: 'Show Profile',
-          type: 'action',
-          subtype: 'show-profile',
-        },
+        // Hidden for now (kept for future use):
+        // {
+        //   label: 'Analyze Form',
+        //   type: 'action',
+        //   subtype: 'analyze-form',
+        // },
+        // {
+        //   label: 'Show Profile',
+        //   type: 'action',
+        //   subtype: 'show-profile',
+        // },
       ]
     };
   }
