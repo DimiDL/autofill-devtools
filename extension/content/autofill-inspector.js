@@ -6,6 +6,8 @@
 
 /* global html2canvas */
 
+import { LocalStorageKeys } from "../storage-keys.mjs";
+
 //import './libs/tesseract/tesseract.min.js';
 
 //async function assertReachable(url) {
@@ -153,13 +155,6 @@ function sendMessage(msg, request) {
     ...request,
   });
 }
-
-// Keys used in browser.storage.local. These must match the keys read by
-// prompt.js (LocalStorageKeys) in the background script.
-const LocalStorageKeys = {
-  OPENAI_API_KEY: "openai_api_key",
-  OPENAI_AI_MODEL: "openai_ai_model",
-};
 
 class AutofillInspector {
   /**

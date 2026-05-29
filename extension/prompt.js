@@ -1,3 +1,4 @@
+import { LocalStorageKeys } from "./storage-keys.mjs";
 
 // --- SHA-256 (hex) of a string ---
 async function sha256Hex(str) {
@@ -7,18 +8,22 @@ async function sha256Hex(str) {
 }
 
 // --- IndexedDB boilerplate ---
+let dbPromise;
 function openDB() {
-  return new Promise((res, rej) => {
-    const req = indexedDB.open('openai-string-cache', 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      const store = db.createObjectStore('texts', { keyPath: 'key' });
-      store.createIndex('expiresAt', 'expiresAt');
-      store.createIndex('lastAccess', 'lastAccess');
-    };
-    req.onsuccess = () => res(req.result);
-    req.onerror = () => rej(req.error);
-  });
+  if (!dbPromise) {
+    dbPromise = new Promise((res, rej) => {
+      const req = indexedDB.open('openai-string-cache', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        const store = db.createObjectStore('texts', { keyPath: 'key' });
+        store.createIndex('expiresAt', 'expiresAt');
+        store.createIndex('lastAccess', 'lastAccess');
+      };
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+  }
+  return dbPromise;
 }
 
 async function idbGet(key) {
@@ -40,11 +45,6 @@ async function idbPut(rec) {
     tx.onerror = () => rej(tx.error);
   });
 }
-
-const LocalStorageKeys = {
-  OPENAI_API_KEY: 'openai_api_key',
-  OPENAI_AI_MODEL: 'openai_ai_model',
-};
 
 // --- Public helpers (STRING IN / STRING OUT) ---
 
@@ -396,58 +396,6 @@ HTML MARKUP TO ANALYZE
 ==========================================
 ${params.pageMarkup}
 `;
-
-/**
- * v1
- */
-  //return `You are provided with a webpage's HTML markup. Please analyze the page to identify any forms, their types, and the fillable fields within them.
-//1. Identify Forms:
-   //Count the number of forms on the page and determine the type of each form (e.g., Address, Credit Card, Job Application, etc.).
-//2. Extract Provided Data:
-   //Extract relevant values from the provided data, for example:
-     //- If the provided data represents a date (e.g., expiry data="12/25"), try to autofill fields such as expiry month with 12 and expiry year with 25.
-     //- If the data represents a name, email, or phone number, try to autofill relevant fields that match those categories.
-     //- If the data is in a structured format (e.g., address="123 Main St"), map the appropriate parts of the address (e.g., street name, city, zip code) to the corresponding fields in the form.
-//3. Identify Fields:
-   //For each form, list all the input, textarea, select, and div with contenteditable attribute fields that have "data-moz-autofill-inspect-id" attribute, if the attribute doesn't exist, omit the field. For each field:
-   //- Classify the field (e.g., Name, Email, Phone Number, Date of Birth, etc.) based on the content.
-   //- If the field type is unknown, label it as Unknown.
-   //- For each field, collect requirement description by looking at user-visible instructions (label, placeholder, aria text, nearby hints/help/error/legend). Requirement refers to format or size restriction for the field, not the field type. Do not include signals from HTML attribute like "required", "pattern", "maxlength", etc.
-
-//4. Output Format:
-//Provide the result in the following JSON format:
-//{
-  //"forms": [
-    //{
-      //"formType": "A short description of the form type, e.g., 'Address', 'Credit Card', 'Passport', 'Job Application', etc.",
-      //"formDescription": "A short description for the purpose of the form, e.q, 'Sign up for a newsletter', 'shiping address', 'payment', etc. Dont' include what fields are collected'. If unclear, use an empty string.",
-      //"fields": [
-        //{
-          //"fieldType": "Credit Card",
-          //"type": "text",    // infer from markup, should be either "text", "dropdown", "button", or "checkbox".
-          //"requirement": "", // from "requirement" attribute
-          //"dataMozAutofillInspectId": "70D98D88-AC16-4293-80F3-511BE73AF7D1", // from "data-moz-autofill-inspect-id" attribute
-        //},
-        //{
-          //"fieldType": "Expiry Date",
-          //"type": "dropdown",
-          //"requirement": "mm/yy",
-          //"dataMozAutofillInspectId": "A35DDAA3-DD02-46AA-A783-66C49238EDCF",
-        //},
-        //{
-          //"fieldType": "Male",
-          //"type": "checkbox",
-          //"requirement": "",
-          //"dataMozAutofillInspectId": "91C3189B-8F78-42F6-8BEB-ACA981F60AC0",
-        //},
-      //]
-    //}
-  //]
-//}
-
-//Provided Information:
-  //- HTML markup of the webpage: ${params.pageMarkup}
-//`;
 }
 
 export function constructSubmitPrompt(params) {
@@ -490,38 +438,61 @@ The output format should be the same JSON structure, but with 'fillValue' fields
 `;
 }
 
-let conversationHistory = [
-  {
-    "role": 'system',
-    "content": `You are a field autofill assistant. Follow the user instructions exactly.
-    Return output as JSON only. No explanations, no extra text, no Markdown. If a value is unknown, use an empty string (""). Do not echo or summarize the HTML. The response should be a valid JSON object`
-    //"content": `You are a field autofill assistant. Follow the user instructions exactly.
-    //Return output as JSON only and the explanations why a field is filled or not filled`
-  }
-];
+const SYSTEM_PROMPT =
+  'You are a field autofill assistant. Follow the user instructions exactly. ' +
+  'Return output as JSON only. No explanations, no extra text, no Markdown. ' +
+  'If a value is unknown, use an empty string (""). Do not echo or summarize ' +
+  'the HTML. The response should be a valid JSON object';
+
+const DEFAULT_MODEL = 'gpt-4o-mini';
+const REQUEST_TIMEOUT_MS = 60 * 1000;
+const CACHE_TTL_MS = 60 * 60 * 1000; // 1h
+
+// Strip Markdown code fences the model may wrap JSON in.
+function stripJsonFences(text) {
+  return text
+    .replace(/^\s*```(?:json)?/i, '')
+    .replace(/```\s*$/, '')
+    .trim();
+}
 
 export async function getOpenAIResponse(prompt) {
   try {
+    if (!prompt) {
+      throw new Error('getOpenAIResponse called without a prompt');
+    }
+
     const { openai_api_key, openai_ai_model } = await browser.storage.local.get(
       [LocalStorageKeys.OPENAI_API_KEY, LocalStorageKeys.OPENAI_AI_MODEL]
     )
-    //let openai_ai_model;
-    const model = openai_ai_model || 'gpt-5.1'
-    prompt = prompt || 'What is the capital of France?';
+    const model = openai_ai_model || DEFAULT_MODEL;
 
-    const tag = model;
-    const key = await buildKey({ prompt, tag });
-    let content = await cacheGetString(key);
-
-    if (!content) {
-      if (!openai_api_key) {
-        throw new Error(
-          'OpenAI API key is not configured. Open the Autofill devtools panel, ' +
-            'click the Setting button, and choose "Configure API Key" to set it.'
-        );
+    const key = await buildKey({ prompt, tag: model });
+    const cached = await cacheGetString(key);
+    if (cached) {
+      try {
+        const parsedCache = JSON.parse(cached);
+        console.log("[Dimi]getOPenAIResponse cache hit\n");
+        return parsedCache;
+      } catch {
+        // Stale/unparseable cache entry: fall through and refetch.
+        console.warn("Ignoring unparseable cached OpenAI response");
       }
-      console.log("[Dimi]send completion request to OpenAI >>\n");
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+    }
+
+    if (!openai_api_key) {
+      throw new Error(
+        'OpenAI API key is not configured. Open the Autofill devtools panel, ' +
+          'click the Setting button, and choose "Configure API Key" to set it.'
+      );
+    }
+
+    console.log("[Dimi]send completion request to OpenAI >>\n");
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    let response;
+    try {
+      response = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -530,35 +501,45 @@ export async function getOpenAIResponse(prompt) {
         body: JSON.stringify({
           model,
           messages: [
-            {
-              role: 'system',
-              content: `${conversationHistory[0].content}`
-            },
+            { role: 'system', content: SYSTEM_PROMPT },
             { role: 'user', content: prompt },
           ],
-          temperature: 0.7,
+          temperature: 0,
+          response_format: { type: 'json_object' },
         }),
-      })
-      console.log("[Dimi]send completion request to OpenAI <<\n");
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    console.log("[Dimi]send completion request to OpenAI <<\n");
 
-      const data = await response.json()
-      content = data.choices[0].message.content
-      console.log("[Dimi]getOPenAIResponse usage is " + JSON.stringify(data.usage) + "\n");
-
-      const ttlMs = Number(60 * 60 * 1000); // default 1h
-      await cachePutString(key, content, { ttlMs });
-    } else {
-      console.log("[Dimi]getOPenAIResponse cache hit\n");
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(
+        `OpenAI API error (${response.status}): ${data?.error?.message || 'unknown error'}`
+      );
     }
 
-    content = content.replace(/^`+|`+$/g, '');
-    content = content.replace(/^json|^`+|`+$/g, '');
+    const raw = data?.choices?.[0]?.message?.content;
+    if (!raw) {
+      throw new Error('OpenAI response did not contain any content');
+    }
+    console.log("[Dimi]getOPenAIResponse usage is " + JSON.stringify(data.usage) + "\n");
 
+    const content = stripJsonFences(raw);
     console.log("[Dimi]getOPenAIResponse response is " + content + "\n");
-    return JSON.parse(content);
+
+    // Parse first so we never cache (and later re-serve) malformed JSON.
+    const parsed = JSON.parse(content);
+    await cachePutString(key, content, { ttlMs: CACHE_TTL_MS });
+    return parsed;
   } catch (error) {
     console.log("[Dimi]getOPenAIResponse error " + error + "\n");
-    console.error('Error fetching OpenAI response:', error)
+    console.error('Error fetching OpenAI response:', error);
+    // Re-throw so callers can surface the failure instead of acting on
+    // an undefined response (e.g. overwriting the saved profile).
+    throw error;
   }
 }
 

@@ -81,6 +81,10 @@ function createEmptyUserProfile() {
 }
 
 async function saveProfile(profile) {
+  if (!profile || typeof profile !== "object") {
+    console.warn("saveProfile ignoring invalid profile:", profile);
+    return;
+  }
   gProfile = profile;
   console.log("[Dimi]save profile: " + JSON.stringify(gProfile));
   await browser.storage.local.set({ userProfile: profile });
@@ -978,7 +982,7 @@ class AIModeFeature {
 
   static convertResponseToFieldDetails(content) {
     const fieldDetails = [];
-    if (!content.forms || !Array.isArray(content.forms)) {
+    if (!content || !Array.isArray(content.forms)) {
       return fieldDetails;
     }
 
@@ -1098,6 +1102,7 @@ class AIModeFeature {
         formData: content.forms[0],
       })
     } catch (error) {
+      console.warn("Failed to generate submitted history:", error);
     }
   }
 
