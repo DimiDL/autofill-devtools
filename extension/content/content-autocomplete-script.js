@@ -1300,6 +1300,28 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
       if (state.open) render();
     },
 
+    /**
+     * Re-render the open dropdown from freshly fetched entries while keeping the
+     * user on their current category (e.g. after an upload adds a file to the
+     * "Upload File" group). Per-item state is recomputed the same way the
+     * constructor does so already-analyzed items stay unlocked/applied.
+     */
+    refreshEntries(newGroups){
+      const mapState = (it) => {
+        if (gLastFilledGuid && gLastFilledGuid == it.guid) return 'applied';
+        if (gGuidToFillResult[it.guid]) return 'unlocked';
+        return 'locked';
+      };
+      state.groups = (newGroups || []).map(g => ({
+        ...g,
+        items: (g.items||[]).map(it => ({ ...it, state: mapState(it) }))
+      }));
+      // Clamp the current category into range; don't reset to the top.
+      state.catIndex = Math.min(state.catIndex, Math.max(0, state.groups.length - 1));
+      state.itemIndex = 0;
+      if (state.open) render();
+    },
+
     /** Change anchor element at runtime */
     reanchor(newEl) {
       _anchor = newEl || null;
@@ -1435,6 +1457,13 @@ document.addEventListener('focus', async (event) => {
             ctx?.setProgress?.({ sub: 'Reading PDF…', indet: true });
             await browser.runtime.sendMessage({ msg: 'file-uploaded', file });
             ctx?.setProgress?.({ sub: 'Added — ready to use', subClass: 'done' });
+            // The background rebuilt its entries (new version), but this open
+            // dropdown is still showing the old snapshot. Re-fetch and refresh
+            // so the uploaded file actually appears and is usable. Brief pause
+            // lets the success line register before the list re-renders.
+            await new Promise(r => setTimeout(r, 600));
+            const { entries } = await requestAutocompleteEntries();
+            ac?.refreshEntries?.(entries);
           } catch (e) {
             console.error('File selection or upload failed:', e);
             ctx?.setProgress?.({ sub: 'Upload failed — try another file', subClass: 'err' });
