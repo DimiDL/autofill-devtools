@@ -150,6 +150,13 @@ function buildUserData(data) {
     return userData;
   }
 
+  // The hardcoded stored-address profile must only back the "Saved Address"
+  // entry. Every other source (clipboard, file, tab, history, user input)
+  // carries its own data, so don't leak the stored profile into them.
+  if (!data.savedAddresses) {
+    return userData;
+  }
+
   userData.sources.push({
     sourceType: "user stored addreseses",
     data: {
@@ -1414,7 +1421,7 @@ async function handleMessage(request, sender) {
         const res = await AIModeFeature.generateFill(tabId, { userInput: payload.text }, analyzedJson);
         return res;
       } else if (payload.type == 'saved') {
-        const res = await AIModeFeature.generateFill(tabId, {}, analyzedJson);
+        const res = await AIModeFeature.generateFill(tabId, { savedAddresses: true }, analyzedJson);
         return res;
       }
     }
