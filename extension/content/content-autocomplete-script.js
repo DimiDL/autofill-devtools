@@ -611,6 +611,27 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
       @keyframes ai-spin { to { transform: rotate(360deg); } }
       .ai-entry[data-state="loading"] .ai-icon svg { animation: ai-spin .9s linear infinite; }
 
+      /* Inline upload progress (Option A): status sub-line + thin bar inside the row */
+      .ai-entry.tall { grid-template-rows: auto auto; row-gap: 6px; }
+      .ai-entry.tall .ai-primary { grid-column: 2; }
+      .ai-entry.tall .ai-meta    { grid-column: 3; }
+      .ai-substep {
+        grid-column: 2 / 4; font-size: 11px; font-weight: 500; color: var(--ai-blue);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .ai-substep.done { color: var(--ai-green); }
+      .ai-substep.err  { color: var(--ai-red); }
+      .ai-progress {
+        grid-column: 2 / 4; height: 4px; border-radius: 999px;
+        background: #e7ebf1; overflow: hidden;
+      }
+      .ai-progress > i {
+        display: block; height: 100%; width: 0%; border-radius: 999px;
+        background: var(--ai-blue); transition: width .35s ease;
+      }
+      .ai-progress.indet > i { width: 40%; animation: ai-indet 1.1s ease-in-out infinite; }
+      @keyframes ai-indet { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
+
       .empty{ padding:18px; text-align:center; color:#666; }
 
       /* Same hover tint as left panel */
@@ -772,6 +793,40 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
     li.setAttribute('data-state', newState);
     const icon = li.querySelector('.ai-icon');
     setIconForState(icon, newState);
+  }
+
+  // Utility: show/update inline progress on an entry (Option A).
+  // Pass null to clear it. opts: { sub, subClass, pct, indet }
+  function setItemProgress(li, opts) {
+    if (!li) return;
+    let sub = li.querySelector('.ai-substep');
+    let bar = li.querySelector('.ai-progress');
+    if (!opts) {
+      li.classList.remove('tall');
+      sub?.remove();
+      bar?.remove();
+      return;
+    }
+    li.classList.add('tall');
+    if (!sub) {
+      sub = document.createElement('span');
+      sub.className = 'ai-substep';
+      li.appendChild(sub);
+    }
+    sub.className = 'ai-substep' + (opts.subClass ? ' ' + opts.subClass : '');
+    sub.textContent = opts.sub || '';
+    if (opts.pct == null && !opts.indet) {
+      bar?.remove();
+    } else {
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'ai-progress';
+        bar.innerHTML = '<i></i>';
+        li.appendChild(bar);
+      }
+      bar.classList.toggle('indet', !!opts.indet);
+      bar.querySelector('i').style.width = opts.indet ? '' : (opts.pct || 0) + '%';
+    }
   }
 
   // Left column (categories)
@@ -1063,21 +1118,29 @@ function makeTwoLevelAutocomplete(anchorEl, groups, {
         if (cur === 'locked' || cur === 'error') {
           // Start analysis/upload
           it.state = 'loading'; setItemState(li, 'loading');
+          setItemProgress(li, null);
+          const setProgress = (opts) => setItemProgress(li, opts);
           try {
-            const result = await onAnalyzeItem(it, g);
+            const result = await onAnalyzeItem(it, g, { setProgress });
             // Dimi: We should use 'action sub-type' to distinguish action vs. analyze
             if (it.payload.subtype === 'action') {
+              // Upload action: onAnalyzeItem drove the inline progress sub-line.
+              // Reset the reusable row to 'locked', leaving any terminal message
+              // (e.g. "Added — ready to use") visible briefly before clearing.
               it.state = 'locked'; setItemState(li, 'locked');
+              setTimeout(() => setItemProgress(li, null), 1400);
             } else {
               console.log('analyze result:', result);
               gGuidToFillResult[it.guid] = result || {};
               it.state = 'unlocked'; setItemState(li, 'unlocked');
+              setItemProgress(li, null);
               if (li.matches(":hover")) {
                 displayPreview(gFocusedElement, gGuidToFillResult[it.guid], { preview: true, clear: false});
               }
             }
           } catch {
             it.state = 'error'; setItemState(li, 'error');
+            // Leave the error sub-line (set by onAnalyzeItem) so the failure is visible.
           }
           return;
         }
@@ -1354,20 +1417,27 @@ document.addEventListener('focus', async (event) => {
         displayPreview(gFocusedElement, gGuidToFillResult[item.guid], { preview: false, clear: false});
         gLastFilledGuid = item.guid;
       },
-      async onAnalyzeItem(item, cat) {
+      async onAnalyzeItem(item, cat, ctx) {
         console.log("onAnalyzeItem");
         if (item.payload.type === 'file' && item.payload.subtype === 'action') {
           try {
             ignoreBlur = true;
             const files = await pickFiles({ accept: '.pdf', multiple: false });
             if (!files || files.length === 0) {
+              ctx?.setProgress?.(null); // picker cancelled — nothing to report
               return;
             }
             gFocusedElement?.focus();
+            ctx?.setProgress?.({ sub: `Uploading ${files[0].name}…`, pct: 35 });
             const file = await readFile(files[0]);
-            browser.runtime.sendMessage({ msg: 'file-uploaded', file });
+            // Background reads the PDF (runPdfJS) and rebuilds the entries; await it
+            // so "ready" only shows once parsing actually finishes.
+            ctx?.setProgress?.({ sub: 'Reading PDF…', indet: true });
+            await browser.runtime.sendMessage({ msg: 'file-uploaded', file });
+            ctx?.setProgress?.({ sub: 'Added — ready to use', subClass: 'done' });
           } catch (e) {
             console.error('File selection or upload failed:', e);
+            ctx?.setProgress?.({ sub: 'Upload failed — try another file', subClass: 'err' });
             throw e;
           } finally {
             ignoreBlur = false;
